@@ -449,6 +449,6 @@ ASR_MODEL=large-v3
 
 |||
 
-**继续阅读**：[后端架构与开发指南](?src=decks/intro.md) · [前端架构与开发指南](?src=decks/intro-webui.md) · [课程与资源模块设计与实现](?src=decks/course-resource.md) · [Agent 模块设计与实现](?src=decks/agent.md) · [返回选择页](./)
+部署验收完成后，按 `L` 或点击 [返回文档地图](./) 查看主后端与智能体联调讲稿。
 
 :::

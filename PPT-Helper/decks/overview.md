@@ -279,8 +279,8 @@ pnpm install && pnpm dev
 
 ---
 
-::: chapter 五、演进路线与文档导航
-明确项目的推进节奏，按角色直达对应专题讲稿
+::: chapter 五、演进路线
+明确项目的推进节奏，按阶段稳步交付
 :::
 
 ---
@@ -298,28 +298,4 @@ pnpm install && pnpm dev
 
 :::
 
----
-
-## 专题讲稿导航
-
-点击下方链接直接进入对应专题讲稿，阅读时按 `L` 可随时返回选择页：
-
-::: cards 2
-
-### 核心架构与业务模块
-
-- [后端架构与开发指南](?src=decks/intro.md)
-- [前端架构与开发指南](?src=decks/intro-webui.md)
-- [课程与资源模块设计与实现](?src=decks/course-resource.md)
-- [智能体模块设计与实现](?src=decks/agent.md)
-
-|||
-
-### 算力部署与团队协作
-
-- [语音服务部署与模块开发指南](?src=decks/speech.md)
-- [GPU 集群使用指南](?src=decks/cluster-guide.md)
-- [Git 与协作开发](?src=decks/git-collab.md)
-- [全部幻灯片列表](./)
-
-:::
+> 看完总览后，按 `L` 或点击 [打开文档地图](./)，按依赖路径进入基础补课、双端骨架或具体模块讲稿。

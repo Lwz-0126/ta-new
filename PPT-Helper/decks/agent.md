@@ -513,12 +513,8 @@ flowchart LR
 
 |||
 
-### 继续阅读其他文档
+### 下一步
 
-- [后端架构与开发指南](?src=decks/intro.md)
-- [前端架构与开发指南](?src=decks/intro-webui.md)
-- [课程与资源模块设计与实现](?src=decks/course-resource.md)
-- [语音服务部署与模块开发指南](?src=decks/speech.md)
-- 按 `L` 或 [返回选择页](./)
+完成最小闭环后，可按 `L` 或点击 [返回文档地图](./) 查看上下游模块（资料与课程、语音服务、前端联调）的讲稿。
 
 :::
