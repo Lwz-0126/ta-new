@@ -27,6 +27,8 @@ def init_db() -> None:
     create_all 只建缺失的表，不会修改已有表结构；改字段请用 Alembic 之类的迁移工具。
     """
     from modules.auth import models  # noqa: F401
+    from modules.course import models as course_models  # noqa: F401
+    from modules.resource import models as resource_models  # noqa: F401
 
     SQLModel.metadata.create_all(enging)
 

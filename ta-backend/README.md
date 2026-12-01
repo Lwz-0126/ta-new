@@ -80,8 +80,48 @@ scripts/                 开发期工具脚本，应用运行时不导入
 | GET | `/auth/me` | 获取当前用户信息，需携带 `Authorization: Bearer <token>` |
 | POST | `/agent/chat` | 多轮工具调用问答，非流式，需鉴权 |
 | POST | `/agent/runs` | 多轮工具调用问答，SSE 流式输出，需鉴权 |
+| GET | `/resources` | 资料列表（当前用户） |
+| POST | `/resources` | 上传资料（multipart：`file` + 可选 `title`） |
+| GET | `/resources/{id}` | 资料详情：解析片段（页码 / 时间轴） |
+| GET | `/resources/{id}/content` | 解析出的完整 Markdown（给 Agent） |
+| DELETE | `/resources/{id}` | 删除资料（仍被引用时返回 `RESOURCE_IN_USE`） |
+| GET | `/courses` | 课程列表（含单元数与进度） |
+| POST | `/courses` | 建课 |
+| GET | `/courses/{id}` | 课程详情：整棵知识树（章 -> 单元） |
+| GET | `/courses/{id}/units/{unit_id}` | 单元详情：正文 + 先修 / 后继 + 引用资料 |
+| POST | `/courses/{id}/nodes` | 新增章或知识点 |
+| PATCH | `/courses/{id}/nodes/{node_id}/review` | 审阅：draft / approved |
+| POST | `/courses/{id}/resources/{rid}` | 课程绑定资料 |
+| POST | `/courses/{id}/nodes/{nid}/resources/{rid}?locator=` | 知识点引用资料并记录定位 |
+| GET | `/courses/{id}/outline` | L1/L2 大纲树（不含正文，给 Agent 省 Token） |
+| GET | `/courses/{id}/knowledge.md` | 渐进式披露的审阅视图（总览 + `<details>` 折叠正文） |
 
 成功响应一律返回 200；业务错误由全局处理器统一转为 `{code, detail}`，HTTP 层不编写 `try/except`。
+
+### 资料与课程的约定
+
+- **文件存磁盘、元数据存库**：落盘目录由 `UPLOAD_DIR` 控制（默认 `storage/resources`，已加入 `.gitignore`）；
+  用户文件名只做展示，落盘一律 `uuid4().hex + 后缀`，接口出参不含 `storage_path`。
+- **解析出口统一为带定位标记的 Markdown**：PPT/PDF 是 `## 第 N 页`，字幕是 `## 00:03:20–00:03:24`，
+  读取时按 `## ` 切成片段（`locator` 就是页码或时间轴）。
+- **支持格式**：`.md` `.txt` `.pdf` `.pptx` `.srt` `.vtt`；`.mp4` / `.mov` 等视频只收文件不解析
+  （转写归 speech 模块），状态停在 `imported`。
+- **课程知识树**：`KnowledgeNode.parent_id` 自引用；没有子节点的节点是「单元」，有子节点的是「章 / 节」。
+  先修关系存在 `prerequisites`（逗号分隔的节点 id），后继由全量节点反查得到。
+
+## 演示数据
+
+不想手动造数据时，用 seed 脚本一键灌入：
+
+```bash
+uv run python -m scripts.seed --samples           # 用仓库自带的 samples/（一份 md + 一份字幕）
+uv run python -m scripts.seed --dir D:\课件\数据结构   # 用真实课件目录（PPT / PDF / 字幕）
+uv run python -m scripts.seed --samples --reset   # 先清空演示账号再导入
+```
+
+脚本会建演示账号 `demo / demo123456`、导入资料、建一门「数据结构与算法」（2 章 5 单元）、
+串好先修关系、绑定资料并把前三个单元标成已审阅，最后把课程设为已发布。
+它调用的是 `resource.service.create_resource`，和网页上传走完全相同的校验与解析路径。
 
 ## 常用命令
 
