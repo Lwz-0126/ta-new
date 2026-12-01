@@ -1092,6 +1092,224 @@ function openDeck(name) {
   location.search = '?src=' + encodeURIComponent('decks/' + name);
 }
 
+const PICKER_VIEW_KEY = 'slides-picker-view';
+
+function renderRoadmap(roadmap, decks) {
+  const wrap = document.getElementById('picker-graph');
+  const stagesEl = document.getElementById('roadmap-stages');
+  const extrasEl = document.getElementById('roadmap-extras');
+  const svg = document.getElementById('roadmap-svg');
+  if (!wrap || !stagesEl || !svg) return () => {};
+
+  const deckMap = new Map(decks.map(d => [d.name, d]));
+  const used = new Set();
+  const nodeEls = new Map();
+
+  stagesEl.innerHTML = '';
+  stagesEl.style.setProperty('--stage-cols', String(roadmap.stages.length));
+
+  roadmap.stages.forEach((stage, sIdx) => {
+    const col = document.createElement('section');
+    col.className = 'roadmap-stage';
+
+    const head = document.createElement('header');
+    head.className = 'roadmap-stage-head';
+    head.innerHTML =
+      `<span class="roadmap-step">${String(sIdx + 1).padStart(2, '0')}</span>` +
+      `<div class="roadmap-stage-meta">` +
+        `<h2>${escapeHtml(stage.title || '')}</h2>` +
+        (stage.hint ? `<p>${escapeHtml(stage.hint)}</p>` : '') +
+      `</div>`;
+    col.appendChild(head);
+
+    const nodesWrap = document.createElement('div');
+    nodesWrap.className = 'roadmap-nodes';
+
+    for (const item of stage.nodes || []) {
+      const deckInfo = deckMap.get(item.file);
+      if (!deckInfo) continue;
+      used.add(item.file);
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'roadmap-node';
+      if (item.accent) btn.dataset.accent = item.accent;
+      btn.dataset.file = item.file;
+
+      const titleText = item.title || deckInfo.title;
+      btn.innerHTML =
+        (item.tag ? `<span class="roadmap-tag">${escapeHtml(item.tag)}</span>` : '') +
+        `<span class="roadmap-node-title">${escapeHtml(titleText)}</span>` +
+        (item.desc ? `<span class="roadmap-node-desc">${escapeHtml(item.desc)}</span>` : '') +
+        `<span class="roadmap-node-file">${escapeHtml(item.file)}</span>`;
+
+      btn.addEventListener('click', () => openDeck(item.file));
+      nodesWrap.appendChild(btn);
+      nodeEls.set(item.file, btn);
+    }
+
+    col.appendChild(nodesWrap);
+    stagesEl.appendChild(col);
+  });
+
+  // 未列入路线图的 .md 文件仍自动展示在底部，避免漏掉新讲稿
+  const others = decks.filter(d => !used.has(d.name));
+  if (others.length && extrasEl) {
+    extrasEl.hidden = false;
+    extrasEl.innerHTML = `<div class="roadmap-extras-title">其他讲稿</div>`;
+    const row = document.createElement('div');
+    row.className = 'roadmap-extras-row';
+    for (const d of others) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'roadmap-node is-extra';
+      btn.innerHTML =
+        `<span class="roadmap-node-title">${escapeHtml(d.title)}</span>` +
+        `<span class="roadmap-node-file">${escapeHtml(d.name)}</span>`;
+      btn.addEventListener('click', () => openDeck(d.name));
+      row.appendChild(btn);
+    }
+    extrasEl.appendChild(row);
+  } else if (extrasEl) {
+    extrasEl.hidden = true;
+  }
+
+  const edges = (roadmap.edges || []).filter(e => nodeEls.has(e.from) && nodeEls.has(e.to));
+  const edgeEls = [];
+
+  function drawEdges() {
+    if (wrap.hidden) return;
+    const base = wrap.getBoundingClientRect();
+    const w = Math.max(wrap.scrollWidth, base.width);
+    const h = Math.max(wrap.scrollHeight, base.height);
+    svg.setAttribute('width', String(w));
+    svg.setAttribute('height', String(h));
+    svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+
+    const NS = 'http://www.w3.org/2000/svg';
+    svg.innerHTML = '';
+    edgeEls.length = 0;
+
+    const defs = document.createElementNS(NS, 'defs');
+    for (const [id, cls] of [['rm-arrow', 'roadmap-arrow'], ['rm-arrow-hi', 'roadmap-arrow is-hi']]) {
+      const marker = document.createElementNS(NS, 'marker');
+      marker.setAttribute('id', id);
+      marker.setAttribute('viewBox', '0 0 10 10');
+      marker.setAttribute('refX', '8');
+      marker.setAttribute('refY', '5');
+      marker.setAttribute('markerWidth', '6');
+      marker.setAttribute('markerHeight', '6');
+      marker.setAttribute('orient', 'auto-start-reverse');
+      const poly = document.createElementNS(NS, 'path');
+      poly.setAttribute('d', 'M 1 1.5 L 8.5 5 L 1 8.5 z');
+      poly.setAttribute('class', cls);
+      marker.appendChild(poly);
+      defs.appendChild(marker);
+    }
+    svg.appendChild(defs);
+
+    const g = document.createElementNS(NS, 'g');
+    for (const e of edges) {
+      const a = nodeEls.get(e.from).getBoundingClientRect();
+      const b = nodeEls.get(e.to).getBoundingClientRect();
+      const ar = {
+        left: a.left - base.left + wrap.scrollLeft,
+        right: a.right - base.left + wrap.scrollLeft,
+        top: a.top - base.top + wrap.scrollTop,
+        bottom: a.bottom - base.top + wrap.scrollTop,
+        cx: (a.left + a.right) / 2 - base.left + wrap.scrollLeft,
+        cy: (a.top + a.bottom) / 2 - base.top + wrap.scrollTop,
+      };
+      const br = {
+        left: b.left - base.left + wrap.scrollLeft,
+        right: b.right - base.left + wrap.scrollLeft,
+        top: b.top - base.top + wrap.scrollTop,
+        bottom: b.bottom - base.top + wrap.scrollTop,
+        cx: (b.left + b.right) / 2 - base.left + wrap.scrollLeft,
+        cy: (b.top + b.bottom) / 2 - base.top + wrap.scrollTop,
+      };
+
+      let d;
+      if (br.left >= ar.right - 8) {
+        const x1 = ar.right;
+        const y1 = ar.cy;
+        const x2 = br.left - 3;
+        const y2 = br.cy;
+        const dx = Math.max(32, (x2 - x1) * 0.5);
+        d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+      } else if (br.top >= ar.bottom - 8) {
+        const x1 = ar.cx;
+        const y1 = ar.bottom;
+        const x2 = br.cx;
+        const y2 = br.top - 3;
+        const dy = Math.max(18, (y2 - y1) * 0.5);
+        d = `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}`;
+      } else {
+        const x1 = ar.cx;
+        const y1 = ar.top;
+        const x2 = br.cx;
+        const y2 = br.bottom + 3;
+        const dy = Math.max(18, (y1 - y2) * 0.5);
+        d = `M ${x1} ${y1} C ${x1} ${y1 - dy}, ${x2} ${y2 + dy}, ${x2} ${y2}`;
+      }
+
+      const path = document.createElementNS(NS, 'path');
+      path.setAttribute('d', d);
+      path.setAttribute('class', 'roadmap-edge');
+      path.setAttribute('marker-end', 'url(#rm-arrow)');
+      path.dataset.from = e.from;
+      path.dataset.to = e.to;
+      g.appendChild(path);
+      edgeEls.push(path);
+    }
+    svg.appendChild(g);
+  }
+
+  function highlight(file) {
+    wrap.classList.add('has-focus');
+    const related = new Set([file]);
+    for (const p of edgeEls) {
+      const hit = p.dataset.from === file || p.dataset.to === file;
+      p.classList.toggle('is-hi', hit);
+      p.setAttribute('marker-end', hit ? 'url(#rm-arrow-hi)' : 'url(#rm-arrow)');
+      if (hit) {
+        related.add(p.dataset.from);
+        related.add(p.dataset.to);
+      }
+    }
+    for (const [f, el] of nodeEls) {
+      el.classList.toggle('is-active', f === file);
+      el.classList.toggle('is-related', f !== file && related.has(f));
+    }
+  }
+
+  function clearHighlight() {
+    wrap.classList.remove('has-focus');
+    for (const p of edgeEls) {
+      p.classList.remove('is-hi');
+      p.setAttribute('marker-end', 'url(#rm-arrow)');
+    }
+    for (const el of nodeEls.values()) {
+      el.classList.remove('is-active', 'is-related');
+    }
+  }
+
+  for (const [file, el] of nodeEls) {
+    el.addEventListener('mouseenter', () => highlight(file));
+    el.addEventListener('mouseleave', clearHighlight);
+    el.addEventListener('focus', () => highlight(file));
+    el.addEventListener('blur', clearHighlight);
+  }
+
+  let raf = 0;
+  const scheduleDraw = () => {
+    cancelAnimationFrame(raf);
+    raf = requestAnimationFrame(drawEdges);
+  };
+  window.addEventListener('resize', scheduleDraw);
+  return scheduleDraw;
+}
+
 async function showPicker() {
   pickerMode = true;
   document.body.classList.add('is-picker');
@@ -1103,18 +1321,25 @@ async function showPicker() {
   document.getElementById('hint').style.display = 'none';
 
   let decks = [];
+  let roadmap = null;
   try {
-    const res = await fetch('/api/decks', { cache: 'no-store' });
-    decks = await res.json();
+    const [decksRes, roadmapRes] = await Promise.all([
+      fetch('/api/decks', { cache: 'no-store' }),
+      fetch('/api/roadmap', { cache: 'no-store' }).catch(() => null),
+    ]);
+    decks = await decksRes.json();
+    if (roadmapRes?.ok) {
+      const parsed = await roadmapRes.json();
+      if (parsed && Array.isArray(parsed.stages) && parsed.stages.length) {
+        roadmap = parsed;
+      }
+    }
   } catch { /* 没有服务端就只显示提示 */ }
 
   if (!decks.length) {
     document.getElementById('picker-sub').textContent = 'decks/ 目录下还没有 .md 文件。';
     return;
   }
-
-  document.getElementById('picker-sub').textContent =
-    `共 ${decks.length} 份 · 点选或按数字键打开`;
 
   const list = document.getElementById('picker-list');
   decks.forEach((deck, i) => {
@@ -1140,10 +1365,63 @@ async function showPicker() {
     list.appendChild(li);
   });
 
+  const graphEl = document.getElementById('picker-graph');
+  const viewsEl = document.getElementById('picker-views');
+  const titleEl = document.getElementById('picker-title');
+  const subEl = document.getElementById('picker-sub');
+  const tipEl = document.getElementById('picker-tip');
+
+  let activeView = 'list';
+  let redrawGraph = () => {};
+
+  if (roadmap) {
+    if (roadmap.title && titleEl) titleEl.textContent = roadmap.title;
+    redrawGraph = renderRoadmap(roadmap, decks);
+    viewsEl.hidden = false;
+
+    let saved = null;
+    try { saved = localStorage.getItem(PICKER_VIEW_KEY); } catch {}
+    activeView = saved === 'list' ? 'list' : 'graph';
+
+    const applyView = view => {
+      activeView = view;
+      try { localStorage.setItem(PICKER_VIEW_KEY, view); } catch {}
+      const isGraph = view === 'graph';
+      graphEl.hidden = !isGraph;
+      list.hidden = isGraph;
+      viewsEl.querySelectorAll('button').forEach(b => {
+        b.classList.toggle('active', b.dataset.view === view);
+      });
+      subEl.textContent = isGraph
+        ? (roadmap.subtitle || `共 ${decks.length} 份 · 从左到右按推荐顺序阅读，悬停查看关联路径`)
+        : `共 ${decks.length} 份 · 点选或按数字键打开`;
+      if (tipEl) {
+        tipEl.innerHTML = isGraph
+          ? '阅读讲稿时按 <code>L</code> 可随时回到这张文档地图；修改 <code>decks/roadmap.json</code> 可调整路径。'
+          : '把 <code>.md</code> 放进 <code>decks/</code> 目录，刷新即可出现在这里。';
+      }
+      if (isGraph) redrawGraph();
+    };
+
+    viewsEl.addEventListener('click', e => {
+      const btn = e.target.closest('button[data-view]');
+      if (btn) applyView(btn.dataset.view);
+    });
+    applyView(activeView);
+  } else {
+    subEl.textContent = `共 ${decks.length} 份 · 点选或按数字键打开`;
+  }
+
   window.addEventListener('keydown', e => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    const n = parseInt(e.key, 10);
-    if (n >= 1 && n <= 9 && decks[n - 1]) openDeck(decks[n - 1].name);
+    if (e.key === 'd' || e.key === 'D') {
+      toggleTheme();
+      return;
+    }
+    if (activeView === 'list') {
+      const n = parseInt(e.key, 10);
+      if (n >= 1 && n <= 9 && decks[n - 1]) openDeck(decks[n - 1].name);
+    }
   });
 }
 

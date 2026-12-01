@@ -185,6 +185,20 @@ createServer(async (req, res) => {
     return;
   }
 
+  if (pathname === '/api/roadmap') {
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+    });
+    try {
+      const data = await readFile(join(deckRoot, 'roadmap.json'), 'utf8');
+      res.end(data);
+    } catch {
+      res.end('null');
+    }
+    return;
+  }
+
   // /decks/xxx.md 与 /decks/assets/xxx.png 都从幻灯片目录取
   if (pathname === '/decks' || pathname.startsWith('/decks/')) {
     await serveFile(res, deckRoot, pathname.slice('/decks'.length));

@@ -1,0 +1,88 @@
+{
+  "title": "教学智能体文档地图",
+  "subtitle": "从左到右按推荐顺序阅读；悬停节点可高亮前置与后续文档，点击直接打开讲稿",
+  "stages": [
+    {
+      "title": "全局认识与基础铺垫",
+      "hint": "先对齐项目目标，按需补齐网络、后端与功能链路心智",
+      "nodes": [
+        {
+          "file": "overview.md",
+          "tag": "推荐起点",
+          "accent": "start",
+          "desc": "产品愿景、仓库分工、模块进度与本地三步启动"
+        },
+        {
+          "file": "feature-architecture.md",
+          "tag": "功能视角",
+          "desc": "从流式对话、资料上传解析与语音收发反推系统设计"
+        },
+        {
+          "file": "http-to-framework.md",
+          "tag": "基础补课",
+          "desc": "接上计网传输层，用 Python 一步步搭出简易后端框架"
+        }
+      ]
+    },
+    {
+      "title": "工程骨架与前置环境",
+      "hint": "动手写业务前，先熟悉所在端的分层约定与协作方式",
+      "nodes": [
+        {
+          "file": "intro-webui.md",
+          "tag": "前端骨架",
+          "desc": "Vue 分层架构、唯一请求出口、演示隔离与校验命令"
+        },
+        {
+          "file": "intro.md",
+          "tag": "后端骨架",
+          "desc": "FastAPI 全局底座、统一错误处理与 5 文件模块约定"
+        },
+        {
+          "file": "cluster-guide.md",
+          "tag": "算力前置",
+          "desc": "实验室 GPU 集群的申请、登录、配环境与善后 13 步"
+        },
+        {
+          "file": "git-collab.md",
+          "tag": "协作必备",
+          "desc": "团队轻量分支工作流、原子提交与冲突处理"
+        }
+      ]
+    },
+    {
+      "title": "核心模块落地",
+      "hint": "按分工切出功能分支，逐个跑通最小闭环",
+      "nodes": [
+        {
+          "file": "course-resource.md",
+          "tag": "资料与课程",
+          "desc": "多格式文件存储解析与渐进式披露知识表"
+        },
+        {
+          "file": "agent.md",
+          "tag": "教学智能体",
+          "desc": "大模型工具调用循环与 SSE 流式输出实现"
+        },
+        {
+          "file": "speech.md",
+          "tag": "语音服务",
+          "desc": "在 GPU 集群部署 Fish Speech 与 Whisper 并接入后端"
+        }
+      ]
+    }
+  ],
+  "edges": [
+    { "from": "overview.md", "to": "feature-architecture.md" },
+    { "from": "overview.md", "to": "intro-webui.md" },
+    { "from": "overview.md", "to": "intro.md" },
+    { "from": "overview.md", "to": "git-collab.md" },
+    { "from": "feature-architecture.md", "to": "intro-webui.md" },
+    { "from": "feature-architecture.md", "to": "intro.md" },
+    { "from": "http-to-framework.md", "to": "intro.md" },
+    { "from": "intro.md", "to": "course-resource.md" },
+    { "from": "intro.md", "to": "agent.md" },
+    { "from": "intro.md", "to": "speech.md" },
+    { "from": "cluster-guide.md", "to": "speech.md" }
+  ]
+}

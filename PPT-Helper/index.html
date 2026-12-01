@@ -22,11 +22,20 @@ try {
 <div id="picker" hidden>
   <header class="picker-head">
     <span class="picker-mark"></span>
-    <h1>选择幻灯片</h1>
+    <h1 id="picker-title">选择幻灯片</h1>
+    <div class="picker-views" id="picker-views" hidden>
+      <button type="button" data-view="graph" class="active">路线图</button>
+      <button type="button" data-view="list">列表</button>
+    </div>
   </header>
   <p class="picker-sub" id="picker-sub"></p>
+  <div class="roadmap-wrap" id="picker-graph" hidden>
+    <svg class="roadmap-svg" id="roadmap-svg" aria-hidden="true"></svg>
+    <div class="roadmap-stages" id="roadmap-stages"></div>
+    <div class="roadmap-extras" id="roadmap-extras" hidden></div>
+  </div>
   <ul class="picker-list" id="picker-list"></ul>
-  <p class="picker-tip">把 <code>.md</code> 放进 <code>decks/</code> 目录，刷新即可出现在这里。</p>
+  <p class="picker-tip" id="picker-tip">把 <code>.md</code> 放进 <code>decks/</code> 目录，刷新即可出现在这里。</p>
 </div>
 
 <div id="stage">
@@ -35,7 +44,7 @@ try {
 
 <div id="hud"><span id="pageno"></span></div>
 
-<div id="hint">← → / 滚轮 翻页　·　T 目录　·　F 全屏　·　O 概览　·　M 拉伸　·　D 深色　·　L 列表</div>
+<div id="hint">← → / 滚轮 翻页　·　T 目录　·　F 全屏　·　O 概览　·　M 拉伸　·　D 深色　·　L 文档图</div>
 
 <div id="controls">
   <button id="theme-toggle" type="button" title="切换深色 / 浅色模式（D）">深色</button>

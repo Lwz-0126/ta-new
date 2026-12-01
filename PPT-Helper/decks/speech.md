@@ -1,6 +1,6 @@
-# 语音底座部署指南
+# 语音服务部署与模块开发指南
 
-在实验室 GPU 集群上，从零跑通教学智能体语音服务（Fish Speech S2-Pro 与 Whisper）
+在实验室 GPU 集群上部署语音模型，并完成教学智能体后端语音模块的接入与开发
 
 ---
 
@@ -23,9 +23,9 @@
 
 ```mermaid
 flowchart LR
-  B["FastAPI 后端"] -- "① 发送讲稿文本" --> F["Fish Speech S2-Pro (TTS)<br/>端口 8080"]
+  B["FastAPI 后端"] -- "① 发送讲稿文本" --> F["语音合成服务（Fish Speech S2-Pro）<br/>端口 8080"]
   F -- "② 返回合成音频" --> B
-  B -- "③ 上传学生录音" --> W["Whisper (ASR)<br/>端口 8001"]
+  B -- "③ 上传学生录音" --> W["语音识别服务（Whisper）<br/>端口 8001"]
   W -- "④ 返回识别文字" --> B
 ```
 
@@ -449,6 +449,6 @@ ASR_MODEL=large-v3
 
 |||
 
-**继续阅读**：[后端架构与开发指南](?src=decks/intro.md) · [前端架构与开发指南](?src=decks/intro-webui.md) · [课程与资源模块设计与实现](?src=decks/course-resource.md) · [Agent 模块设计与实现](?src=decks/agent.md) · [返回选择页](./)
+部署验收完成后，按 `L` 或点击 [返回文档地图](./) 查看主后端与智能体联调讲稿。
 
 :::
