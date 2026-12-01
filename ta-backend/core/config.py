@@ -29,6 +29,11 @@ class Settings(BaseSettings):
     # token 有效期（分钟）
     access_token_expire_minutes: int = 60 * 24
 
+    # 上传文件的落盘目录：相对 ta-backend 根目录，也可以给绝对路径。
+    upload_dir: str = "storage/resources"
+    # 单个文件大小上限（MB）
+    max_upload_mb: int = 20
+
     # OpenAI 模型调用（agent 模块使用）
     openai_api_key: str
     openai_model: str = "gpt-4.1"
