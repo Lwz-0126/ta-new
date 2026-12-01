@@ -14,7 +14,19 @@ from fastapi.responses import StreamingResponse
 
 from core.errors import ServiceError
 from modules.agent import service
-from modules.agent.schemas import AgentContext, ChatReply, ChatRequest, RunRequest
+from modules.agent.prompts import PROMPT_INFOS
+from modules.agent.schemas import (
+    AgentContext,
+    ChatMessage,
+    MessageReply,
+    PromptInfo,
+    RunRequest,
+    SendMessageRequest,
+    Session,
+    SessionCreate,
+    ToolInfo,
+)
+from modules.agent.tools import TOOL_INFOS
 from modules.auth.deps import get_current_user
 from modules.auth.models import User
 
@@ -32,11 +44,36 @@ def _new_context(user: User) -> AgentContext:
     return AgentContext(user_id=user.id, run_id=uuid4().hex)
 
 
-@router.post("/chat")
-async def chat(req: ChatRequest, user: CurrentUser) -> ChatReply:
-    """多轮工具调用问答（非流式），用于在 /docs 快速验证工具循环。"""
-    reply = await service.run_agent_once(req.message, _new_context(user))
-    return ChatReply(reply=reply)
+@router.post("/sessions", response_model=Session)
+def create_session(req: SessionCreate, user: CurrentUser) -> Session:
+    """新建一次教学会话，返回会话 id。"""
+    return Session(id=service.create_session(user.id, req.course_id))
+
+
+@router.get("/sessions/{session_id}/messages", response_model=list[ChatMessage])
+def list_messages(session_id: str, user: CurrentUser) -> list[ChatMessage]:
+    """返回该会话的消息历史。"""
+    return service.list_messages(session_id, user.id)
+
+
+@router.post("/sessions/{session_id}/messages", response_model=MessageReply)
+async def send_message(
+    session_id: str, req: SendMessageRequest, user: CurrentUser
+) -> MessageReply:
+    """在会话中发送一条消息，运行工具循环后返回助教回复。"""
+    return await service.send_message(session_id, req.text, user.id)
+
+
+@router.get("/tools", response_model=list[ToolInfo])
+def list_tools(user: CurrentUser) -> list[ToolInfo]:
+    """列出当前注册的本地工具及其元信息。"""
+    return TOOL_INFOS
+
+
+@router.get("/prompts", response_model=list[PromptInfo])
+def list_prompts(user: CurrentUser) -> list[PromptInfo]:
+    """列出当前提示词版本。"""
+    return PROMPT_INFOS
 
 
 @router.post("/runs")

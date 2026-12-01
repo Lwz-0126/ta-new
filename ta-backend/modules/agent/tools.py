@@ -10,28 +10,44 @@ from collections.abc import Callable
 
 from pydantic import BaseModel
 
-from modules.agent.schemas import AgentContext
+from modules.agent.schemas import AgentContext, ToolInfo, ToolSideEffect
 
-# 工具注册表：函数名 -> (参数模型, 函数)；TOOL_SCHEMAS 是交给模型的 JSON Schema 清单。
+# 工具注册表：函数名 -> (参数模型, 函数)；TOOL_SCHEMAS 是交给模型的 JSON Schema 清单，
+# TOOL_INFOS 是给管理页展示的工具元信息。
 TOOL_REGISTRY: dict[str, tuple[type[BaseModel], Callable]] = {}
 TOOL_SCHEMAS: list[dict] = []
+TOOL_INFOS: list[ToolInfo] = []
 
 
-def register_tool(args_model: type[BaseModel]) -> Callable[[Callable], Callable]:
+def register_tool(
+    args_model: type[BaseModel],
+    *,
+    side_effect: ToolSideEffect = "read",
+    timeout_ms: int = 5_000,
+) -> Callable[[Callable], Callable]:
     """把函数注册为可供模型调用的工具，并把参数模型转成 JSON Schema。"""
 
     def decorator(func: Callable) -> Callable:
         schema = args_model.model_json_schema()
         schema["additionalProperties"] = False
+        description = inspect.getdoc(func) or ""
         TOOL_REGISTRY[func.__name__] = (args_model, func)
         TOOL_SCHEMAS.append(
             {
                 "type": "function",
                 "name": func.__name__,
-                "description": inspect.getdoc(func) or "",
+                "description": description,
                 "parameters": schema,
                 "strict": True,
             }
+        )
+        TOOL_INFOS.append(
+            ToolInfo(
+                name=func.__name__,
+                description=description,
+                side_effect=side_effect,
+                timeout_ms=timeout_ms,
+            )
         )
         return func
 
