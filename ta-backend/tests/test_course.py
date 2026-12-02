@@ -95,7 +95,8 @@ def test_knowledge_markdown_shows_review_progress(client, auth):
     assert markdown.status_code == 200
     assert "text/markdown" in markdown.headers["content-type"]
     assert "<details>" in markdown.text
-    assert "0/2" in markdown.text
+    # 章节也参与审阅统计：1 章 + 2 单元 = 3 个节点
+    assert "0/3" in markdown.text
 
     client.patch(
         f"/courses/{course_id}/nodes/{first['id']}/review",
@@ -104,7 +105,7 @@ def test_knowledge_markdown_shows_review_progress(client, auth):
     )
 
     updated = client.get(f"/courses/{course_id}/knowledge.md", headers=headers)
-    assert "1/2" in updated.text
+    assert "1/3" in updated.text
     assert "[approved]" in updated.text
 
 
