@@ -32,6 +32,22 @@ def _source_note(refs: list[ResourceRef]) -> str:
     return " · 来源: " + "、".join(parts)
 
 
+def _body(node: KnowledgeNode) -> str:
+    """节点正文。
+
+    很多正文本身以 `## 标题` 开头，而折叠块的 summary 已经写了标题，
+    所以这里去掉第一行重复的 `#` 标题，避免同一个标题出现两次。
+    """
+    body = (node.content_md or "").strip()
+    if not body:
+        return "_（待补充详细内容）_"
+
+    first, _, rest = body.partition("\n")
+    if first.lstrip("#").strip() == node.title.strip() and rest.strip():
+        return rest.strip()
+    return body
+
+
 def render_review_markdown(
     course: Course,
     nodes: list[KnowledgeNode],
@@ -77,7 +93,7 @@ def render_review_markdown(
             ]
             if leaf.summary:
                 lines += [f"- **一句话摘要**：{leaf.summary}", ""]
-            lines += [leaf.content_md or "_（待补充详细内容）_", "</details>"]
+            lines += [_body(leaf), "</details>"]
 
     return "\n".join(lines) + "\n"
 
