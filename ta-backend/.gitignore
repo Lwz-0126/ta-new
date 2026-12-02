@@ -9,3 +9,9 @@ build/
 dist/
 storage/
 tests/.runtime/
+# pytest 运行期目录（含受限环境下创建失败的残留）
+.pytest_cache/
+.pytest-tmp/
+pytest-of-*/
+pytest-cache-files-*/
+.testtmp/
