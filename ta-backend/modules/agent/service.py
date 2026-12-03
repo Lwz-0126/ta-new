@@ -96,6 +96,44 @@ async def send_message(session_id: str, text: str, user_id: int) -> MessageReply
     return MessageReply(message=reply, teaching_action=None)
 
 
+async def stream_message(
+    session_id: str, text: str, user_id: int
+) -> AsyncIterator[dict]:
+    """在会话中追加用户消息，流式运行工具循环，逐字转发并把助教回复落进会话。
+
+    与 send_message 的区别：不一次性返回，而是把上游流翻译成事件字典逐条 yield。
+    收到 run.completed 前先落库助教回复，保证前端收尾时后端已持久化；若中途抛错，
+    则不写助教回复，只留用户消息，前端按 error 事件收尾。
+    """
+    state = _get_state(session_id, user_id)
+    state.messages.append(
+        ChatMessage(
+            id=uuid.uuid4().hex, role="user", content=text, created_at=_now_iso()
+        )
+    )
+
+    ctx = AgentContext(
+        user_id=user_id,
+        run_id=uuid.uuid4().hex,
+        last_response_id=state.last_response_id,
+    )
+    parts: list[str] = []
+    async for ev in run_agent_stream(text, ctx):
+        if ev["event"] == "message.delta":
+            parts.append(ev["data"]["text"])
+        elif ev["event"] == "run.completed":
+            state.last_response_id = ctx.last_response_id
+            state.messages.append(
+                ChatMessage(
+                    id=uuid.uuid4().hex,
+                    role="assistant",
+                    content="".join(parts),
+                    created_at=_now_iso(),
+                )
+            )
+        yield ev
+
+
 async def run_agent_once(user_text: str, ctx: AgentContext, max_turns: int = 5) -> str:
     """多轮工具调用（非流式）：调用模型 -> 执行工具 -> 回传结果，直到给出最终回答。"""
     pending_input: str | list[dict] = user_text
@@ -157,6 +195,7 @@ async def run_agent_stream(
                 pending_calls.append(ev.item)
             elif ev.type == "response.completed":
                 response_id = ev.response.id
+                ctx.last_response_id = response_id  # 回写，供会话下一轮延续
             elif ev.type in ("response.failed", "response.incomplete", "error"):
                 raise AgentModelError()
         if not pending_calls:

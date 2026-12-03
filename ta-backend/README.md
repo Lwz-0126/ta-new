@@ -78,8 +78,12 @@ scripts/                 开发期工具脚本，应用运行时不导入
 | POST | `/auth/register` | 用户注册 |
 | POST | `/auth/login` | 用户登录，返回 `access_token` |
 | GET | `/auth/me` | 获取当前用户信息，需携带 `Authorization: Bearer <token>` |
-| POST | `/agent/chat` | 多轮工具调用问答，非流式，需鉴权 |
-| POST | `/agent/runs` | 多轮工具调用问答，SSE 流式输出，需鉴权 |
+| POST | `/agent/sessions` | 新建教学会话，返回会话 id |
+| GET | `/agent/sessions/{id}/messages` | 会话消息历史 |
+| POST | `/agent/sessions/{id}/messages` | 发送消息（非流式），返回助教回复 |
+| POST | `/agent/sessions/{id}/messages/stream` | 发送消息（SSE 流式），逐字输出并落库 |
+| GET | `/agent/tools` | 已注册工具清单 |
+| GET | `/agent/prompts` | 提示词版本清单 |
 
 成功响应一律返回 200；业务错误由全局处理器统一转为 `{code, detail}`，HTTP 层不编写 `try/except`。
 

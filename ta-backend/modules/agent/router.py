@@ -7,7 +7,6 @@
 
 import json
 from typing import Annotated
-from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
@@ -16,11 +15,9 @@ from core.errors import ServiceError
 from modules.agent import service
 from modules.agent.prompts import PROMPT_INFOS
 from modules.agent.schemas import (
-    AgentContext,
     ChatMessage,
     MessageReply,
     PromptInfo,
-    RunRequest,
     SendMessageRequest,
     Session,
     SessionCreate,
@@ -38,10 +35,6 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
 def encode_sse(event: str, data: dict) -> str:
     """把事件编码成 SSE 帧：event: / data: / 空行。"""
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-
-def _new_context(user: User) -> AgentContext:
-    return AgentContext(user_id=user.id, run_id=uuid4().hex)
 
 
 @router.post("/sessions", response_model=Session)
@@ -76,16 +69,18 @@ def list_prompts(user: CurrentUser) -> list[PromptInfo]:
     return PROMPT_INFOS
 
 
-@router.post("/runs")
-async def create_run(
-    req: RunRequest, request: Request, user: CurrentUser
+@router.post("/sessions/{session_id}/messages/stream")
+async def send_message_stream(
+    session_id: str,
+    req: SendMessageRequest,
+    request: Request,
+    user: CurrentUser,
 ) -> StreamingResponse:
-    """多轮工具调用问答（SSE 流式），逐字推送文本并实时通知工具执行状态。"""
+    """多轮工具调用问答（SSE 流式）：逐字推送文本并实时通知工具状态，结果落进会话。"""
 
     async def event_stream():
-        ctx = _new_context(user)
         try:
-            async for ev in service.run_agent_stream(req.message, ctx):
+            async for ev in service.stream_message(session_id, req.text, user.id):
                 if await request.is_disconnected():
                     return
                 yield encode_sse(ev["event"], ev["data"])

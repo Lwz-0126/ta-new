@@ -55,11 +55,6 @@ class PromptInfo(BaseModel):
     description: str
 
 
-# ── SSE 流式接口（/agent/runs）沿用旧请求模型，下一步再对齐会话语义 ──────
-class RunRequest(BaseModel):
-    message: str = Field(min_length=1)
-
-
 @dataclass
 class AgentContext:
     """一次运行（run）的请求级上下文：由 router 创建，贯穿 service 与 tools。

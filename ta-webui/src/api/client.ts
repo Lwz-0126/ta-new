@@ -171,6 +171,107 @@ export async function requestBlob(path: string, options: RequestOptions = {}): P
   return response.blob();
 }
 
+export interface SseEvent {
+  event: string;
+  data: string;
+}
+
+export interface StreamOptions {
+  body?: unknown;
+  signal?: AbortSignal;
+}
+
+function parseSseFrame(raw: string): SseEvent | null {
+  let event = "message";
+  const dataLines: string[] = [];
+
+  for (const line of raw.split("\n")) {
+    if (line.startsWith("event:")) {
+      event = line.slice("event:".length).trim();
+    } else if (line.startsWith("data:")) {
+      dataLines.push(line.slice("data:".length).trimStart());
+    }
+  }
+
+  if (dataLines.length === 0) {
+    return null;
+  }
+  return { event, data: dataLines.join("\n") };
+}
+
+/**
+ * 以 POST 发起 SSE 流式请求，逐帧返回 {event, data}。
+ *
+ * 原生 EventSource 只支持 GET 且不能带 Authorization 头，这里改用 fetch +
+ * ReadableStream 手动解析 SSE 帧，既能走 POST 又能带 Bearer Token，不引入额外依赖。
+ */
+export async function* streamSse(
+  path: string,
+  options: StreamOptions = {},
+): AsyncGenerator<SseEvent> {
+  const hadAuth = authToken !== null && authToken.length > 0;
+
+  let response: Response;
+  try {
+    response = await fetch(`${apiBaseUrl}${path}`, {
+      method: "POST",
+      headers: {
+        Accept: "text/event-stream",
+        ...authHeaders(),
+        ...(options.body === undefined ? {} : { "Content-Type": "application/json" }),
+      },
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      signal: options.signal,
+    });
+  } catch {
+    if (options.signal?.aborted) {
+      throw new ApiError(0, "请求已取消");
+    }
+    throw new ApiError(0, "无法连接到 API，确认后端已在 8000 端口启动");
+  }
+
+  if (!response.ok) {
+    const body: unknown = await response.json().catch(() => undefined);
+    const { message, fields, code } = readError(body, response.status);
+    if (response.status === 401 && hadAuth) {
+      unauthorizedHandler?.();
+    }
+    throw new ApiError(response.status, message, fields, code);
+  }
+
+  if (response.body === null) {
+    throw new ApiError(0, "无法读取流式响应");
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    buffer += decoder.decode(value, { stream: true });
+
+    let separator = buffer.indexOf("\n\n");
+    while (separator !== -1) {
+      const frame = buffer.slice(0, separator);
+      buffer = buffer.slice(separator + 2);
+      const parsed = parseSseFrame(frame);
+      if (parsed !== null) {
+        yield parsed;
+      }
+      separator = buffer.indexOf("\n\n");
+    }
+  }
+
+  const trailing = parseSseFrame(buffer);
+  if (trailing !== null) {
+    yield trailing;
+  }
+}
+
 function readError(
   body: unknown,
   status: number,
