@@ -43,6 +43,8 @@ dev
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | Token 有效期，单位为分钟 | `1440` |
 | `OPENAI_API_KEY` | OpenAI API 密钥，供智能体模块调用大模型 | **必填** |
 | `OPENAI_MODEL` | OpenAI 模型名 | `gpt-4.1` |
+| `AGENT_MAX_TURNS` | 单轮问答最多允许几次工具调用 | `5` |
+| `AGENT_HISTORY_MESSAGES` | `previous_response_id` 失效时重放的历史消息条数 | `20` |
 
 ## 目录结构
 
@@ -61,6 +63,7 @@ modules/<业务>/          按业务领域拆分的模块
   models.py              SQLModel 表模型
   schemas.py             请求与响应模型
   deps.py                请求级依赖，如 get_current_user
+tests/                   单元测试：内存 SQLite + 假模型客户端，不访问外部服务
 scripts/                 开发期工具脚本，应用运行时不导入
   dev.py                 本地开发启动入口
 ```
@@ -87,6 +90,15 @@ scripts/                 开发期工具脚本，应用运行时不导入
 
 成功响应一律返回 200；业务错误由全局处理器统一转为 `{code, detail}`，HTTP 层不编写 `try/except`。
 
+### Agent 模块要点
+
+- 会话、消息与运行记录分别落在 `agent_session` / `agent_message` / `agent_run` 三张表，服务重启不丢历史；
+- 每次运行记录状态、工具调用、token 用量与耗时，便于核算成本与排错；
+- 工具统一做超时（默认 5s）与异常降级，失败结果会作为 `function_call_output` 交回模型，不会中断 SSE 流；
+- `previous_response_id` 失效时，后端用最近 `AGENT_HISTORY_MESSAGES` 条消息重放上下文，不依赖模型侧长期保存；
+- SSE 事件固定为 `message.delta`、`tool.started`、`tool.completed`、`run.completed`、`error`；
+- 同一会话的请求在进程内串行执行，避免并发改写对话指针；多 worker 部署时需替换为分布式锁。
+
 ## 常用命令
 
 ```bash
@@ -94,4 +106,5 @@ uv sync                # 按 uv.lock 安装或同步依赖
 uv run dev             # 启动开发服务器并开启热重载
 uv run ruff check .    # 代码 Lint 检查
 uv run ruff format .   # 代码格式化
+uv run python -m unittest discover -s tests -v  # agent 模块单测（不调用外部 API）
 ```

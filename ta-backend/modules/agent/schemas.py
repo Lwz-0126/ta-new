@@ -3,7 +3,7 @@
 文档：请求体 https://fastapi.tiangolo.com/zh/tutorial/body/
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 class SessionCreate(BaseModel):
     """新建会话：course_id 可空，表示尚未绑定课程。"""
 
-    course_id: str | None = None
+    course_id: str | None = Field(default=None, max_length=64)
 
 
 class Session(BaseModel):
@@ -29,7 +29,9 @@ class ChatMessage(BaseModel):
 
 
 class SendMessageRequest(BaseModel):
-    text: str = Field(min_length=1)
+    text: str = Field(min_length=1, max_length=8_000)
+    # 当前学习单元（可选）：前端暂不传，课程模块接入后由页面带入，用于提示词注入。
+    unit_id: str | None = Field(default=None, max_length=64)
 
 
 class MessageReply(BaseModel):
@@ -57,14 +59,20 @@ class PromptInfo(BaseModel):
 
 @dataclass
 class AgentContext:
-    """一次运行（run）的请求级上下文：由 router 创建，贯穿 service 与 tools。
+    """一次运行（run）的请求级上下文：由 service 创建，贯穿循环与 tools。
 
     - user_id：从 get_current_user 拿到，工具做权限 / 归属校验时用；
-    - run_id：本次运行的标识，SSE 收尾事件会回给前端；
-    - last_response_id：上一轮 OpenAI response 的 id，会话多轮延续用；
-      run_agent_once 结束时会把最新一轮的 response id 回写到这里。
+    - run_id：本次运行的标识，SSE 收尾事件与 AgentRun 记录共用；
+    - session_id / course_id / unit_id：当前会话与学习位置，供提示词与工具注入；
+    - last_response_id：上一轮模型 response 的 id，会话多轮延续用；失效时 service
+      会退回用 history 重放上下文，所以它不是唯一的事实来源；
+    - history：入库的历史消息（已裁剪），仅作为 response_id 失效时的兜底上下文。
     """
 
     user_id: int
     run_id: str
+    session_id: str = ""
+    course_id: str | None = None
+    unit_id: str | None = None
     last_response_id: str | None = None
+    history: list[dict[str, str]] = field(default_factory=list)

@@ -26,7 +26,8 @@ def init_db() -> None:
     放在函数内 import 是为了避免 core -> modules 的循环导入。
     create_all 只建缺失的表，不会修改已有表结构；改字段请用 Alembic 之类的迁移工具。
     """
-    from modules.auth import models  # noqa: F401
+    from modules.agent import models as agent_models  # noqa: F401
+    from modules.auth import models as auth_models  # noqa: F401
 
     SQLModel.metadata.create_all(enging)
 
