@@ -44,7 +44,7 @@ async function submit(): Promise<void> {
   const password = form.password;
 
   if (!email || !password) {
-    showError("请填写邮箱和密码");
+    showError("请填写账号和密码");
     return;
   }
 
@@ -136,7 +136,7 @@ onMounted(async () => {
               <h2 class="text-lg font-semibold tracking-tight text-slate-900">
                 {{ isRegister ? "创建账号" : "登录" }}
               </h2>
-              <p class="mt-0.5 text-xs text-slate-500">使用邮箱和密码继续</p>
+              <p class="mt-0.5 text-xs text-slate-500">使用账号和密码继续</p>
             </div>
           </div>
 
@@ -175,13 +175,13 @@ onMounted(async () => {
 
           <form class="mt-6 space-y-4" @submit.prevent="submit">
             <label class="block">
-              <span class="mb-1.5 block text-xs font-medium text-slate-600">邮箱</span>
+              <span class="mb-1.5 block text-xs font-medium text-slate-600">账号</span>
               <input
                 v-model="form.email"
-                type="email"
-                autocomplete="email"
+                type="text"
+                autocomplete="username"
                 required
-                placeholder="you@example.com"
+                placeholder="demo 或 you@example.com"
                 class="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-slate-400 focus:bg-white"
               />
             </label>
