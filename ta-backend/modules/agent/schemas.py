@@ -3,32 +3,76 @@
 文档：请求体 https://fastapi.tiangolo.com/zh/tutorial/body/
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
 
-class ChatRequest(BaseModel):
-    message: str = Field(min_length=1)
+class SessionCreate(BaseModel):
+    """新建会话：course_id 可空，表示尚未绑定课程。"""
+
+    course_id: str | None = Field(default=None, max_length=64)
 
 
-class ChatReply(BaseModel):
-    reply: str
+class Session(BaseModel):
+    id: str
 
 
-class RunRequest(BaseModel):
-    message: str = Field(min_length=1)
+class ChatMessage(BaseModel):
+    """会话里的一条消息，与前端 types/index.ts 的 ChatMessage 对齐。"""
+
+    id: str
+    role: Literal["user", "assistant"]
+    content: str
+    created_at: str | None = None
+
+
+class SendMessageRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=8_000)
+    # 当前学习单元（可选）：前端暂不传，课程模块接入后由页面带入，用于提示词注入。
+    unit_id: str | None = Field(default=None, max_length=64)
+
+
+class MessageReply(BaseModel):
+    """发送消息的返回：助教回复 + 可选的教学动作标记（MVP 恒为空）。"""
+
+    message: ChatMessage
+    teaching_action: str | None = None
+
+
+# ── 管理页：工具与提示词元信息 ─────────────────────────────────────────
+ToolSideEffect = Literal["read", "external", "paid"]
+
+
+class ToolInfo(BaseModel):
+    name: str
+    description: str
+    side_effect: ToolSideEffect
+    timeout_ms: int
+
+
+class PromptInfo(BaseModel):
+    version: str
+    description: str
 
 
 @dataclass
 class AgentContext:
-    """一次运行（run）的请求级上下文：由 router 创建，贯穿 service 与 tools。
+    """一次运行（run）的请求级上下文：由 service 创建，贯穿循环与 tools。
 
     - user_id：从 get_current_user 拿到，工具做权限 / 归属校验时用；
-    - run_id：本次运行的标识，SSE 收尾事件会回给前端；
-    - last_response_id：上一轮 OpenAI response 的 id（MVP 无会话持久化，恒为 None）。
+    - run_id：本次运行的标识，SSE 收尾事件与 AgentRun 记录共用；
+    - session_id / course_id / unit_id：当前会话与学习位置，供提示词与工具注入；
+    - last_response_id：上一轮模型 response 的 id，会话多轮延续用；失效时 service
+      会退回用 history 重放上下文，所以它不是唯一的事实来源；
+    - history：入库的历史消息（已裁剪），仅作为 response_id 失效时的兜底上下文。
     """
 
     user_id: int
     run_id: str
+    session_id: str = ""
+    course_id: str | None = None
+    unit_id: str | None = None
     last_response_id: str | None = None
+    history: list[dict[str, str]] = field(default_factory=list)

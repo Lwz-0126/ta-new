@@ -38,5 +38,9 @@ class Settings(BaseSettings):
     openai_api_key: str
     openai_model: str = "gpt-4.1"
 
+    # Agent 循环：单轮最多几次工具调用；response_id 失效时最多重放多少条历史消息
+    agent_max_turns: int = 5
+    agent_history_messages: int = 20
+
 
 settings = Settings()  # type: ignore[call-arg]

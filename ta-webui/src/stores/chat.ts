@@ -1,7 +1,7 @@
 import { computed, ref } from "vue";
 import { defineStore } from "pinia";
 
-import { createSession, listMessages, sendMessage } from "@/api/agent.ts";
+import { createSession, listMessages, streamMessage } from "@/api/agent.ts";
 import type { ChatMessage } from "@/types/index.ts";
 import { errorMessage } from "@/utils/errors.ts";
 
@@ -21,6 +21,8 @@ export const useChatStore = defineStore("chat", () => {
   const courseId = ref<string | null>(null);
   const unitId = ref<string | null>(null);
   const voiceEnabled = ref(loadVoiceEnabled());
+  const toolStatus = ref<string | null>(null);
+  let streamController: AbortController | null = null;
 
   const lastAssistantMessage = computed(() =>
     [...messages.value].reverse().find((message) => message.role === "assistant"),
@@ -84,25 +86,75 @@ export const useChatStore = defineStore("chat", () => {
       created_at: new Date().toISOString(),
     });
 
+    let assistantId: string | null = null;
+
     sending.value = true;
     error.value = null;
+    toolStatus.value = null;
+    streamController = new AbortController();
 
     try {
-      const reply = await sendMessage(currentSessionId, content, {
-        courseId: courseId.value,
-        unitId: unitId.value,
-      });
-      messages.value.push(reply.message);
-      return reply.message;
+      await streamMessage(
+        currentSessionId,
+        content,
+        { courseId: courseId.value, unitId: unitId.value },
+        {
+          onDelta: (chunk) => {
+            if (assistantId === null) {
+              assistantId = crypto.randomUUID();
+              messages.value.push({
+                id: assistantId,
+                role: "assistant",
+                content: "",
+                created_at: new Date().toISOString(),
+              });
+            }
+            appendText(assistantId, chunk);
+          },
+          onToolStarted: () => {
+            toolStatus.value = "正在查阅资料…";
+          },
+          onToolCompleted: () => {
+            toolStatus.value = null;
+          },
+        },
+        streamController.signal,
+      );
+      return assistantId === null ? null : findMessage(assistantId);
     } catch (cause) {
+      if (streamController?.signal.aborted) {
+        // 主动取消（重置 / 清空会话），不算错误。
+        return null;
+      }
       error.value = errorMessage(cause);
+      if (assistantId !== null) {
+        removeMessage(assistantId);
+      }
       return null;
     } finally {
       sending.value = false;
+      toolStatus.value = null;
+      streamController = null;
     }
   }
 
+  function appendText(id: string, chunk: string): void {
+    const message = messages.value.find((item) => item.id === id);
+    if (message) {
+      message.content += chunk;
+    }
+  }
+
+  function findMessage(id: string): ChatMessage | null {
+    return messages.value.find((item) => item.id === id) ?? null;
+  }
+
+  function removeMessage(id: string): void {
+    messages.value = messages.value.filter((item) => item.id !== id);
+  }
+
   async function reset(): Promise<void> {
+    streamController?.abort();
     messages.value = [];
     sessionId.value = null;
     error.value = null;
@@ -111,6 +163,7 @@ export const useChatStore = defineStore("chat", () => {
   }
 
   function clear(): void {
+    streamController?.abort();
     messages.value = [];
     sessionId.value = null;
     sending.value = false;
@@ -118,6 +171,7 @@ export const useChatStore = defineStore("chat", () => {
     error.value = null;
     courseId.value = null;
     unitId.value = null;
+    toolStatus.value = null;
   }
 
   return {
@@ -128,6 +182,7 @@ export const useChatStore = defineStore("chat", () => {
     courseId,
     unitId,
     voiceEnabled,
+    toolStatus,
     lastAssistantMessage,
     init,
     setContext,

@@ -1,13 +1,13 @@
 import { demoMode } from "@/config.ts";
+import { ApiError } from "@/types/errors.ts";
 import type {
   ChatMessage,
-  MessageReply,
   PromptInfo,
   Session,
   ToolInfo,
   TutorContext,
 } from "@/types/index.ts";
-import { request } from "./client.ts";
+import { request, streamSse } from "./client.ts";
 
 export async function createSession(courseId?: string | null): Promise<Session> {
   if (demoMode) {
@@ -33,20 +33,49 @@ export async function listMessages(
   return request<ChatMessage[]>(`/agent/sessions/${sessionId}/messages`);
 }
 
-export async function sendMessage(
+export interface StreamHandlers {
+  onDelta?: (text: string) => void;
+  onToolStarted?: (tool: string) => void;
+  onToolCompleted?: (tool: string) => void;
+  onCompleted?: (runId: string) => void;
+}
+
+function asString(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+export async function streamMessage(
   sessionId: string,
   text: string,
   context: TutorContext,
-): Promise<MessageReply> {
+  handlers: StreamHandlers,
+  signal?: AbortSignal,
+): Promise<void> {
   if (demoMode) {
     const { sendDemoMessage } = await import("@/demo/tutor.ts");
-    return sendDemoMessage(sessionId, text, context);
+    const reply = await sendDemoMessage(sessionId, text, context);
+    handlers.onDelta?.(reply.message.content);
+    handlers.onCompleted?.("demo");
+    return;
   }
 
-  return request<MessageReply>(`/agent/sessions/${sessionId}/messages`, {
-    method: "POST",
+  for await (const ev of streamSse(`/agent/sessions/${sessionId}/messages/stream`, {
     body: { text },
-  });
+    signal,
+  })) {
+    const data = JSON.parse(ev.data) as Record<string, unknown>;
+    if (ev.event === "message.delta") {
+      handlers.onDelta?.(asString(data.text));
+    } else if (ev.event === "tool.started") {
+      handlers.onToolStarted?.(asString(data.tool));
+    } else if (ev.event === "tool.completed") {
+      handlers.onToolCompleted?.(asString(data.tool));
+    } else if (ev.event === "run.completed") {
+      handlers.onCompleted?.(asString(data.run_id));
+    } else if (ev.event === "error") {
+      throw new ApiError(0, asString(data.detail) || "模型请求未正常完成");
+    }
+  }
 }
 
 export async function listTools(): Promise<ToolInfo[]> {

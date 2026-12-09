@@ -261,7 +261,7 @@ onMounted(async () => {
             class="rounded-2xl border border-slate-200/80 bg-white px-4 py-3 text-sm text-slate-500 shadow-[0_1px_3px_rgba(0,0,0,0.03)]"
           >
             <span class="inline-flex items-center gap-1">
-              正在组织语言
+              {{ chat.toolStatus ?? "正在组织语言" }}
               <span class="flex gap-1">
                 <span class="tu-loading-dot h-1 w-1 rounded-full bg-slate-400" />
                 <span class="tu-loading-dot h-1 w-1 rounded-full bg-slate-400" />
