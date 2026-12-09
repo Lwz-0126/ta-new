@@ -1,0 +1,176 @@
+<script setup lang="ts">
+import { onMounted, reactive, ref } from "vue";
+import { useRouter } from "vue-router";
+
+import { createCourse, listCourses } from "@/api/course.ts";
+import AppModal from "@/components/ui/AppModal.vue";
+import ErrorBanner from "@/components/ui/ErrorBanner.vue";
+import PageHeader from "@/components/ui/PageHeader.vue";
+import StatusBadge from "@/components/ui/StatusBadge.vue";
+import type { CourseSummary } from "@/types/index.ts";
+import { errorMessage } from "@/utils/errors.ts";
+import { courseStatusBadge } from "@/utils/labels.ts";
+
+const router = useRouter();
+
+const courses = ref<CourseSummary[]>([]);
+const loading = ref(false);
+const error = ref<string | null>(null);
+
+const createOpen = ref(false);
+const submitting = ref(false);
+const form = reactive({ title: "", description: "" });
+
+async function load(): Promise<void> {
+  loading.value = true;
+  error.value = null;
+
+  try {
+    courses.value = await listCourses();
+  } catch (cause) {
+    error.value = errorMessage(cause);
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function submitCreate(): Promise<void> {
+  const title = form.title.trim();
+  if (!title) {
+    error.value = "请先填写课程标题";
+    return;
+  }
+
+  submitting.value = true;
+  error.value = null;
+
+  try {
+    const created = await createCourse({
+      title,
+      description: form.description.trim(),
+      status: "draft",
+    });
+    createOpen.value = false;
+    form.title = "";
+    form.description = "";
+    await router.push(`/admin/courses/${created.id}/review`);
+  } catch (cause) {
+    error.value = errorMessage(cause);
+  } finally {
+    submitting.value = false;
+  }
+}
+
+onMounted(() => {
+  void load();
+});
+</script>
+
+<template>
+  <div class="space-y-6">
+    <PageHeader
+      eyebrow="Admin / Courses"
+      title="课程管理"
+      description="新建课程、进入审阅页逐条确认知识点；草稿课程确认完再发布。"
+    >
+      <template #actions>
+        <button
+          type="button"
+          class="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900"
+          @click="load"
+        >
+          刷新
+        </button>
+        <button
+          type="button"
+          class="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-slate-800"
+          @click="createOpen = true"
+        >
+          新建课程
+        </button>
+      </template>
+    </PageHeader>
+
+    <ErrorBanner v-if="error">{{ error }}</ErrorBanner>
+
+    <div v-if="courses.length" class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+      <div
+        v-for="course in courses"
+        :key="course.id"
+        class="flex flex-col rounded-2xl border border-slate-200 bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.02)]"
+      >
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <h2 class="truncate text-base font-semibold text-slate-900">{{ course.title }}</h2>
+            <p class="mt-1 line-clamp-2 text-sm leading-6 text-slate-500">
+              {{ course.description || "暂无简介" }}
+            </p>
+          </div>
+          <StatusBadge :badge="courseStatusBadge(course.status)" class="shrink-0" />
+        </div>
+
+        <p class="mt-4 text-[11px] text-slate-400">{{ course.unit_count }} 个知识单元</p>
+
+        <div class="mt-4 flex items-center gap-2">
+          <button
+            type="button"
+            class="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-slate-800"
+            @click="router.push(`/admin/courses/${course.id}/review`)"
+          >
+            审阅
+          </button>
+          <button
+            type="button"
+            class="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900"
+            @click="router.push(`/knowledge/${course.id}`)"
+          >
+            查看知识库
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div
+      v-else-if="!loading"
+      class="rounded-2xl border border-dashed border-slate-200 bg-white px-6 py-12 text-center"
+    >
+      <p class="text-sm text-slate-500">还没有课程，点右上角「新建课程」开始。</p>
+    </div>
+
+    <AppModal :open="createOpen" title="新建课程" @close="createOpen = false">
+      <div class="space-y-4">
+        <label class="block">
+          <span class="mb-1.5 block text-xs font-medium text-slate-600">课程标题</span>
+          <input
+            v-model="form.title"
+            class="h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm outline-none focus:border-slate-400 focus:bg-white"
+            placeholder="例如：数据结构与算法"
+          />
+        </label>
+
+        <label class="block">
+          <span class="mb-1.5 block text-xs font-medium text-slate-600">简介（可选）</span>
+          <textarea
+            v-model="form.description"
+            rows="3"
+            class="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none focus:border-slate-400 focus:bg-white"
+            placeholder="一句话说明这门课讲什么"
+          />
+        </label>
+
+        <p class="text-[11px] leading-5 text-slate-400">
+          新建的课程状态是「草稿」，进入审阅页逐条确认知识点后即可发布。
+        </p>
+
+        <button
+          type="button"
+          class="flex h-10 w-full items-center justify-center rounded-lg bg-slate-900 text-sm font-medium text-white transition hover:bg-slate-800 disabled:opacity-60"
+          :disabled="submitting"
+          @click="submitCreate"
+        >
+          {{ submitting ? "创建中…" : "创建并进入审阅" }}
+        </button>
+      </div>
+    </AppModal>
+  </div>
+</template>

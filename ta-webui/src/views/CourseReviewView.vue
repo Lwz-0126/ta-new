@@ -1,0 +1,341 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from "vue";
+import { useRoute, useRouter } from "vue-router";
+
+import AppModal from "@/components/ui/AppModal.vue";
+import ErrorBanner from "@/components/ui/ErrorBanner.vue";
+import MarkdownContent from "@/components/ui/MarkdownContent.vue";
+import PageHeader from "@/components/ui/PageHeader.vue";
+import StatusBadge from "@/components/ui/StatusBadge.vue";
+import { isUnitNode, useCourseAdminStore } from "@/stores/courseAdmin.ts";
+import type { NodeCreate, NodeSummary } from "@/types/index.ts";
+import { reviewStatusBadge } from "@/utils/labels.ts";
+
+const route = useRoute();
+const router = useRouter();
+const admin = useCourseAdminStore();
+
+const courseId = computed(() => String(route.params.courseId ?? ""));
+
+interface FlatNode {
+  node: NodeSummary;
+  depth: number;
+}
+
+const flat = computed<FlatNode[]>(() => {
+  const rows: FlatNode[] = [];
+  const walk = (nodes: NodeSummary[], depth: number): void => {
+    for (const node of nodes) {
+      rows.push({ node, depth });
+      walk(node.children, depth + 1);
+    }
+  };
+  walk(admin.outline, 0);
+  return rows;
+});
+
+const addOpen = ref(false);
+const adding = ref(false);
+const notice = ref<string | null>(null);
+const form = reactive({ parentId: "", title: "", summary: "", content: "", difficulty: 2 });
+
+const bindResourceId = ref("");
+const locator = ref("");
+
+const selectedIsUnit = computed(() => (admin.selected ? isUnitNode(admin.selected) : false));
+
+onMounted(() => {
+  if (courseId.value) {
+    void admin.load(courseId.value);
+  }
+});
+
+async function select(node: NodeSummary): Promise<void> {
+  notice.value = null;
+  await admin.selectNode(courseId.value, node);
+}
+
+async function toggleReview(node: NodeSummary): Promise<void> {
+  await admin.toggleReview(courseId.value, node);
+}
+
+async function submitAdd(): Promise<void> {
+  const title = form.title.trim();
+  if (!title) {
+    notice.value = "请先填写节点标题";
+    return;
+  }
+
+  const payload: NodeCreate = {
+    parent_id: form.parentId || null,
+    title,
+    summary: form.summary.trim(),
+    content_md: form.content,
+    difficulty: form.difficulty,
+  };
+
+  adding.value = true;
+  try {
+    const ok = await admin.addNode(courseId.value, payload);
+    if (ok) {
+      addOpen.value = false;
+      form.parentId = "";
+      form.title = "";
+      form.summary = "";
+      form.content = "";
+      form.difficulty = 2;
+      notice.value = "节点已创建。";
+    }
+  } finally {
+    adding.value = false;
+  }
+}
+
+async function submitBind(): Promise<void> {
+  const node = admin.selected;
+  if (!node || !bindResourceId.value) {
+    notice.value = "请先选择一个知识点和一份资料";
+    return;
+  }
+
+  const ok = await admin.bindResource(courseId.value, node.id, bindResourceId.value, locator.value.trim());
+  if (ok) {
+    locator.value = "";
+    notice.value = "资料已绑定到该知识点。";
+  }
+}
+
+function exportMarkdown(): void {
+  void admin.exportMarkdown(courseId.value);
+}
+</script>
+
+<template>
+  <div class="space-y-6">
+    <PageHeader
+      eyebrow="Admin / Courses"
+      title="课程审阅"
+      :description="admin.course?.title ?? '逐条确认知识点，确认完再发布。'"
+    >
+      <template #actions>
+        <button
+          type="button"
+          class="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900"
+          @click="router.push('/admin/courses')"
+        >
+          返回课程管理
+        </button>
+        <button
+          type="button"
+          class="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900"
+          @click="exportMarkdown"
+        >
+          导出 knowledge.md
+        </button>
+        <button
+          type="button"
+          class="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-slate-800"
+          @click="addOpen = true"
+        >
+          新建章 / 知识点
+        </button>
+      </template>
+    </PageHeader>
+
+    <ErrorBanner v-if="admin.error">{{ admin.error }}</ErrorBanner>
+
+    <div class="rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-500">
+      审阅进度：<span class="font-medium text-slate-900">{{ admin.approved }}</span> / {{ admin.total }} 已确认
+    </div>
+
+    <div v-if="admin.loading" class="text-sm text-slate-400">加载中…</div>
+
+    <div v-else class="grid gap-4 lg:grid-cols-[320px_1fr]">
+      <aside class="rounded-2xl border border-slate-200 bg-white p-3">
+        <p v-if="!flat.length" class="px-2 py-6 text-center text-xs text-slate-400">
+          还没有节点，点右上角「新建章 / 知识点」。
+        </p>
+
+        <div v-else class="space-y-1">
+          <button
+            v-for="row in flat"
+            :key="row.node.id"
+            type="button"
+            class="flex w-full items-center gap-2 rounded-md py-1.5 pr-2 text-left text-xs transition"
+            :style="{ paddingLeft: `${8 + row.depth * 14}px` }"
+            :class="
+              admin.selected?.id === row.node.id
+                ? 'bg-slate-100 font-medium text-slate-900'
+                : 'text-slate-600 hover:bg-slate-50'
+            "
+            @click="select(row.node)"
+          >
+            <span class="min-w-0 flex-1 truncate">{{ row.node.title }}</span>
+            <StatusBadge :badge="reviewStatusBadge(row.node.review_status)" />
+          </button>
+        </div>
+      </aside>
+
+      <section class="rounded-2xl border border-slate-200 bg-white p-5">
+        <p v-if="!admin.selected" class="text-sm text-slate-400">从左侧选择一个节点。</p>
+
+        <div v-else class="space-y-5">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="min-w-0">
+              <h2 class="text-lg font-semibold text-slate-900">{{ admin.selected.title }}</h2>
+              <p class="mt-1 text-[11px] text-slate-400">
+                {{ selectedIsUnit ? "知识单元" : "章节节点" }} · 难度 {{ admin.selected.difficulty }}/5 ·
+                ID {{ admin.selected.id }}
+              </p>
+            </div>
+            <div class="flex items-center gap-2">
+              <StatusBadge :badge="reviewStatusBadge(admin.selected.review_status)" />
+              <button
+                type="button"
+                class="rounded-md px-3 py-1.5 text-xs font-medium transition"
+                :class="
+                  admin.selected.review_status === 'approved'
+                    ? 'border border-slate-200 text-slate-600 hover:border-slate-300 hover:text-slate-900'
+                    : 'bg-slate-900 text-white hover:bg-slate-800'
+                "
+                :disabled="admin.saving"
+                @click="toggleReview(admin.selected)"
+              >
+                {{ admin.selected.review_status === "approved" ? "撤回为草稿" : "确认这条" }}
+              </button>
+            </div>
+          </div>
+
+          <p v-if="notice" class="rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+            {{ notice }}
+          </p>
+
+          <div v-if="admin.selected.summary">
+            <p class="mb-1.5 text-[11px] font-medium text-slate-400">一句话摘要</p>
+            <p class="text-sm leading-6 text-slate-600">{{ admin.selected.summary }}</p>
+          </div>
+
+          <div>
+            <p class="mb-1.5 text-[11px] font-medium text-slate-400">正文</p>
+            <MarkdownContent v-if="admin.unit?.content_md" :content="admin.unit.content_md" />
+            <p v-else class="text-sm text-slate-400">（这个节点还没有正文）</p>
+          </div>
+
+          <div v-if="admin.unit">
+            <p class="mb-1.5 text-[11px] font-medium text-slate-400">来源资料</p>
+            <p v-if="!admin.unit.resources.length" class="text-sm text-slate-400">还没有绑定资料。</p>
+            <ul v-else class="space-y-1.5">
+              <li
+                v-for="ref in admin.unit.resources"
+                :key="ref.resource_id"
+                class="flex flex-wrap items-center gap-2 text-xs text-slate-600"
+              >
+                <span class="font-medium text-slate-800">{{ ref.title }}</span>
+                <span v-if="ref.locator" class="text-slate-400">{{ ref.locator }}</span>
+              </li>
+            </ul>
+
+            <div v-if="admin.resources.length" class="mt-4 space-y-2">
+              <div class="flex flex-wrap gap-2">
+                <select
+                  v-model="bindResourceId"
+                  class="h-9 min-w-[220px] rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs text-slate-600 outline-none focus:border-slate-400 focus:bg-white"
+                >
+                  <option value="">选择一份资料…</option>
+                  <option v-for="resource in admin.resources" :key="resource.id" :value="resource.id">
+                    {{ resource.title }}
+                  </option>
+                </select>
+                <input
+                  v-model="locator"
+                  class="h-9 min-w-[180px] rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs outline-none focus:border-slate-400 focus:bg-white"
+                  placeholder='定位，如 "第 3–11 页"'
+                />
+                <button
+                  type="button"
+                  class="h-9 rounded-md border border-slate-200 px-3 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900 disabled:opacity-60"
+                  :disabled="admin.saving"
+                  @click="submitBind"
+                >
+                  绑定资料
+                </button>
+              </div>
+              <p class="text-[10px] text-slate-400">
+                定位是自由文本：课件写「第 3–11 页」，视频写「00:03:20–00:06:10」。
+              </p>
+            </div>
+            <p v-else class="mt-3 text-[11px] text-slate-400">资源库还没有资料，先去「资源库」上传。</p>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <AppModal :open="addOpen" title="新建章 / 知识点" @close="addOpen = false">
+      <div class="space-y-4">
+        <label class="block">
+          <span class="mb-1.5 block text-xs font-medium text-slate-600">挂在哪一层</span>
+          <select
+            v-model="form.parentId"
+            class="h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm outline-none focus:border-slate-400 focus:bg-white"
+          >
+            <option value="">顶层（新建一章）</option>
+            <option v-for="chapter in admin.outline" :key="chapter.id" :value="chapter.id">
+              {{ chapter.title }} 之下（新建知识点）
+            </option>
+          </select>
+        </label>
+
+        <label class="block">
+          <span class="mb-1.5 block text-xs font-medium text-slate-600">标题</span>
+          <input
+            v-model="form.title"
+            class="h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm outline-none focus:border-slate-400 focus:bg-white"
+            placeholder="例如：数组与链表"
+          />
+        </label>
+
+        <label class="block">
+          <span class="mb-1.5 block text-xs font-medium text-slate-600">一句话摘要（可选）</span>
+          <input
+            v-model="form.summary"
+            class="h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm outline-none focus:border-slate-400 focus:bg-white"
+            placeholder="连续内存与指针跳转的取舍"
+          />
+        </label>
+
+        <div class="flex items-center gap-3">
+          <label class="flex items-center gap-2 text-xs text-slate-600">
+            难度
+            <input
+              v-model.number="form.difficulty"
+              type="number"
+              min="1"
+              max="5"
+              class="h-9 w-16 rounded-lg border border-slate-200 bg-slate-50 px-2 text-sm outline-none focus:border-slate-400 focus:bg-white"
+            />
+          </label>
+          <span class="text-[11px] text-slate-400">1–5，默认 2</span>
+        </div>
+
+        <label class="block">
+          <span class="mb-1.5 block text-xs font-medium text-slate-600">正文 Markdown（可选）</span>
+          <textarea
+            v-model="form.content"
+            rows="6"
+            class="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs leading-5 outline-none focus:border-slate-400 focus:bg-white"
+            placeholder="## 数组与链表&#10;&#10;正文…"
+          />
+        </label>
+
+        <button
+          type="button"
+          class="flex h-10 w-full items-center justify-center rounded-lg bg-slate-900 text-sm font-medium text-white transition hover:bg-slate-800 disabled:opacity-60"
+          :disabled="adding"
+          @click="submitAdd"
+        >
+          {{ adding ? "创建中…" : "创建节点" }}
+        </button>
+      </div>
+    </AppModal>
+  </div>
+</template>

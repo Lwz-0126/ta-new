@@ -167,3 +167,61 @@ export interface PromptInfo {
 export interface Transcript {
   text: string;
 }
+
+/* ── 课程管理 / 审阅（对应后端 course module 的写接口） ─────────────── */
+
+export interface CoursePublic {
+  id: string;
+  title: string;
+  description: string;
+  status: CourseStatus;
+}
+
+export interface CourseCreate {
+  title: string;
+  description?: string;
+  status?: CourseStatus;
+}
+
+export type ReviewStatus = "draft" | "approved";
+
+/** 大纲节点：L1/L2 轻量出参，不含正文。 */
+export interface NodeSummary {
+  id: string;
+  parent_id?: string | null;
+  order_index: number;
+  title: string;
+  summary: string;
+  difficulty: number;
+  review_status: ReviewStatus;
+  source_resource_id?: string | null;
+  children: NodeSummary[];
+}
+
+/** 节点完整出参：含正文与先修。 */
+export interface NodeDetail extends NodeSummary {
+  content_md: string;
+  prerequisites: string;
+}
+
+export interface NodeCreate {
+  parent_id?: string | null;
+  order_index?: number;
+  title: string;
+  summary?: string;
+  content_md?: string;
+  prerequisites?: string;
+  difficulty?: number;
+  source_resource_id?: string | null;
+}
+
+export interface BindResult {
+  bound: boolean;
+}
+
+export interface ResourceContent {
+  id: string;
+  title: string;
+  status: ResourceStatus;
+  parsed_markdown: string;
+}
