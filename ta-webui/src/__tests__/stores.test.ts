@@ -112,7 +112,7 @@ describe("stores", () => {
     spy.mockRestore();
   });
 
-  it("auto-authenticates as demo admin when demoMode is enabled", () => {
+  it("auto-authenticates as demo admin when demoMode is enabled", async () => {
     const session = useSessionStore();
     expect(session.isAuthenticated).toBe(true);
     expect(session.isAdmin).toBe(true);
@@ -120,7 +120,7 @@ describe("stores", () => {
     session.logout();
     expect(session.isAuthenticated).toBe(false);
 
-    session.enterDemo();
+    await session.enterDemo();
     expect(session.isAuthenticated).toBe(true);
     expect(session.isAdmin).toBe(true);
   });

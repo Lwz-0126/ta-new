@@ -1,4 +1,4 @@
-import { demoMode } from "@/config.ts";
+import { agentBackendMode, demoMode } from "@/config.ts";
 import { ApiError } from "@/types/errors.ts";
 import type {
   ChatMessage,
@@ -10,7 +10,7 @@ import type {
 import { request, streamSse } from "./client.ts";
 
 export async function createSession(courseId?: string | null): Promise<Session> {
-  if (demoMode) {
+  if (demoMode && !agentBackendMode) {
     const { createDemoSession } = await import("@/demo/tutor.ts");
     return createDemoSession(courseId);
   }
@@ -25,7 +25,7 @@ export async function listMessages(
   sessionId: string,
   context: TutorContext = { courseId: null, unitId: null },
 ): Promise<ChatMessage[]> {
-  if (demoMode) {
+  if (demoMode && !agentBackendMode) {
     const { listDemoMessages } = await import("@/demo/tutor.ts");
     return listDemoMessages(sessionId, context);
   }
@@ -51,7 +51,7 @@ export async function streamMessage(
   handlers: StreamHandlers,
   signal?: AbortSignal,
 ): Promise<void> {
-  if (demoMode) {
+  if (demoMode && !agentBackendMode) {
     const { sendDemoMessage } = await import("@/demo/tutor.ts");
     const reply = await sendDemoMessage(sessionId, text, context);
     handlers.onDelta?.(reply.message.content);
@@ -60,7 +60,7 @@ export async function streamMessage(
   }
 
   for await (const ev of streamSse(`/agent/sessions/${sessionId}/messages/stream`, {
-    body: { text },
+    body: { text, unit_id: context.unitId },
     signal,
   })) {
     const data = JSON.parse(ev.data) as Record<string, unknown>;
@@ -79,7 +79,7 @@ export async function streamMessage(
 }
 
 export async function listTools(): Promise<ToolInfo[]> {
-  if (demoMode) {
+  if (demoMode && !agentBackendMode) {
     const { demoTools } = await import("@/demo/agent.ts");
     return demoTools.map((tool) => ({ ...tool }));
   }
@@ -88,7 +88,7 @@ export async function listTools(): Promise<ToolInfo[]> {
 }
 
 export async function listPrompts(): Promise<PromptInfo[]> {
-  if (demoMode) {
+  if (demoMode && !agentBackendMode) {
     const { demoPrompts } = await import("@/demo/agent.ts");
     return demoPrompts.map((prompt) => ({ ...prompt }));
   }

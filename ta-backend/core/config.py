@@ -32,6 +32,11 @@ class Settings(BaseSettings):
     # OpenAI 模型调用（agent 模块使用）
     openai_api_key: str
     openai_model: str = "gpt-4.1"
+    # 可选：兼容 OpenAI Responses API 的中转地址；不填则使用官方地址
+    openai_base_url: str | None = None
+    # 工具调用历史模式：previous_response 依赖服务端保存响应；full 每轮重放完整对话
+    # （DeepSeek 等兼容 Responses API、但不支持跨响应 function_call_output 的供应商用 full）。
+    openai_tool_history: str = "previous_response"
 
     # Agent 循环：单轮最多几次工具调用；response_id 失效时最多重放多少条历史消息
     agent_max_turns: int = 5

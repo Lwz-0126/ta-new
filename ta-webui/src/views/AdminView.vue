@@ -76,7 +76,7 @@ onMounted(() => {
           <span class="h-2 w-2 rounded-full" :class="dotClass(system.apiTone)" />
           <span class="text-lg font-semibold text-slate-900">{{ system.apiLabel }}</span>
         </div>
-        <p class="mt-1 text-xs text-slate-500">FastAPI · 8000</p>
+        <p class="mt-1 text-xs text-slate-500">FastAPI · 3000</p>
       </RouterLink>
 
       <div class="rounded-2xl border border-slate-200 bg-white p-5">

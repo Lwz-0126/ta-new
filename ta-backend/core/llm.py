@@ -9,4 +9,8 @@ from openai import AsyncOpenAI
 
 from core.config import settings
 
-client = AsyncOpenAI(api_key=settings.openai_api_key)
+_client_kwargs: dict[str, str] = {"api_key": settings.openai_api_key}
+if settings.openai_base_url:
+    _client_kwargs["base_url"] = settings.openai_base_url
+
+client = AsyncOpenAI(**_client_kwargs)

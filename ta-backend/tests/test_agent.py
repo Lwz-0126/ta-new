@@ -48,8 +48,10 @@ class FakeResponse:
 class FakeResponses:
     def __init__(self, responses: list[FakeResponse]) -> None:
         self._responses = iter(responses)
+        self.calls: list[dict] = []
 
     async def create(self, **kwargs) -> FakeResponse:
+        self.calls.append(kwargs)
         return next(self._responses)
 
 
@@ -177,6 +179,40 @@ class AgentServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(run.status, "completed")
         self.assertEqual(run.total_tokens, 30)
         self.assertIn("search_course_materials", run.tools_json)
+
+    async def test_full_history_replays_function_call(self) -> None:
+        """DeepSeek 模式：工具调用后必须把 function_call 与输出一起重放。"""
+        fake = FakeClient(
+            [
+                FakeResponse(
+                    [
+                        FakeCall(
+                            "search_course_materials",
+                            '{"keyword": "隔离级别"}',
+                            "call_full",
+                        )
+                    ],
+                    "",
+                    "resp_1",
+                ),
+                FakeResponse([], "隔离级别有四种。", "resp_2"),
+            ]
+        )
+        ctx = AgentContext(user_id=self.user.id, run_id="run-full")
+        with (
+            patch.object(service, "client", fake),
+            patch.object(service.settings, "openai_tool_history", "full"),
+        ):
+            reply = await service.run_agent_once("第3章有哪些隔离级别？", ctx)
+
+        self.assertEqual(reply, "隔离级别有四种。")
+        second_payload = fake.responses.calls[1]
+        self.assertIsNone(second_payload["previous_response_id"])
+        self.assertFalse(second_payload["store"])
+        items = second_payload["input"]
+        self.assertEqual(items[-2]["type"], "function_call")
+        self.assertEqual(items[-2]["call_id"], "call_full")
+        self.assertEqual(items[-1]["type"], "function_call_output")
 
     async def test_tool_failure_does_not_break_run(self) -> None:
         fake = FakeClient(

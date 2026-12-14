@@ -139,15 +139,31 @@ onMounted(() => {
             >POST</span
           >
           <code class="text-slate-700">/auth/login</code>
-          <span class="text-slate-400">登录并返回 JWT + role</span>
+          <span class="text-slate-400">登录并返回 JWT</span>
         </li>
         <li class="flex items-center gap-3 py-2.5">
           <span
-            class="w-12 rounded bg-slate-100 px-1.5 py-0.5 text-center text-[10px] text-slate-500"
-            >501</span
+            class="w-12 rounded bg-amber-50 px-1.5 py-0.5 text-center text-[10px] text-amber-700"
+            >POST</span
           >
-          <code class="text-slate-700">/agent /courses /learner /resources /speech</code>
-          <span class="text-slate-400">占位接口</span>
+          <code class="text-slate-700">/agent/sessions</code>
+          <span class="text-slate-400">创建教学会话</span>
+        </li>
+        <li class="flex items-center gap-3 py-2.5">
+          <span
+            class="w-12 rounded bg-amber-50 px-1.5 py-0.5 text-center text-[10px] text-amber-700"
+            >POST</span
+          >
+          <code class="text-slate-700">/agent/sessions/{id}/messages/stream</code>
+          <span class="text-slate-400">SSE 流式问答</span>
+        </li>
+        <li class="flex items-center gap-3 py-2.5">
+          <span
+            class="w-12 rounded bg-emerald-50 px-1.5 py-0.5 text-center text-[10px] text-emerald-700"
+            >GET</span
+          >
+          <code class="text-slate-700">/agent/tools</code>
+          <span class="text-slate-400">已注册工具清单</span>
         </li>
       </ul>
     </section>

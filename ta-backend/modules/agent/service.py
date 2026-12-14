@@ -400,6 +400,26 @@ def _replay_input(ctx: AgentContext, user_text: str) -> list[dict[str, str]]:
     return [*ctx.history, {"role": "user", "content": user_text}]
 
 
+def _full_history_mode() -> bool:
+    """是否每轮重放完整对话，而不是依赖 previous_response_id。
+
+    OpenAI 默认用 previous_response_id 延续响应；DeepSeek 虽然兼容 Responses API，
+    但不支持跨响应把 function_call_output 关联回上一轮的 call_id，因此工具循环必须
+    把 function_call 与 function_call_output 一起放回 input 重放。
+    """
+    return settings.openai_tool_history == "full"
+
+
+def _function_call_item(call) -> dict:
+    """把模型返回的 function_call 还原成 Responses API 的输入项。"""
+    return {
+        "type": "function_call",
+        "call_id": call.call_id,
+        "name": call.name,
+        "arguments": call.arguments,
+    }
+
+
 def _should_replay(exc: OpenAIError) -> bool:
     """判断是否属于「上一轮 response_id 已失效」，可以退回历史消息重放。"""
     status_code = getattr(exc, "status_code", None)
@@ -421,15 +441,16 @@ async def _create_response(
     stream: bool,
 ):
     """统一封装模型调用：previous_response_id 失效时，首轮用历史消息重放一次。"""
+    full_history = _full_history_mode()
     payload = {
         "model": settings.openai_model,
         "instructions": build_teacher_prompt(ctx),
         "input": pending_input,
-        "previous_response_id": previous_response_id,
+        "previous_response_id": None if full_history else previous_response_id,
         "tools": TOOL_SCHEMAS,
         "parallel_tool_calls": False,
-        # 依赖 previous_response_id 的前提是模型侧保留响应；显式打开，避免默认值变更。
-        "store": True,
+        # previous_response_id 依赖模型侧保留响应；full 模式每轮自带完整上下文，无需 store。
+        "store": not full_history,
         "stream": stream,
     }
     try:
@@ -456,8 +477,11 @@ async def run_agent_once(
     usage = usage if usage is not None else RunUsage()
     tools_used = tools_used if tools_used is not None else []
 
-    pending_input: str | list[dict] = user_text
-    response_id: str | None = ctx.last_response_id
+    full_history = _full_history_mode()
+    pending_input: str | list[dict] = (
+        _replay_input(ctx, user_text) if full_history else user_text
+    )
+    response_id: str | None = None if full_history else ctx.last_response_id
 
     for turn in range(max_turns):
         try:
@@ -479,20 +503,24 @@ async def run_agent_once(
             reply_text = (resp.output_text or "").strip()
             if not reply_text:
                 raise AgentModelError("模型未返回有效内容")
-            ctx.last_response_id = response_id  # 回写，会话下一轮延续用
+            # full 模式下不依赖模型侧响应指针，避免下一轮误用失效 id。
+            ctx.last_response_id = None if full_history else response_id
             return reply_text
 
-        pending_input = []
+        next_input: list[dict] = list(pending_input) if full_history else []
         for call in calls:
             result = await execute_tool(call.name, call.arguments, ctx)
             tools_used.append(_tool_record(result))
-            pending_input.append(
+            if full_history:
+                next_input.append(_function_call_item(call))
+            next_input.append(
                 {
                     "type": "function_call_output",
                     "call_id": call.call_id,
                     "output": result.content,
                 }
             )
+        pending_input = next_input
 
     raise AgentTurnLimitError()
 
@@ -514,8 +542,11 @@ async def run_agent_stream(
     usage = usage if usage is not None else RunUsage()
     tools_used = tools_used if tools_used is not None else []
 
-    pending_input: str | list[dict] = user_text
-    response_id: str | None = ctx.last_response_id
+    full_history = _full_history_mode()
+    pending_input: str | list[dict] = (
+        _replay_input(ctx, user_text) if full_history else user_text
+    )
+    response_id: str | None = None if full_history else ctx.last_response_id
     produced_text = False
 
     for turn in range(max_turns):
@@ -545,7 +576,8 @@ async def run_agent_stream(
                     pending_calls.append(ev.item)
                 elif ev.type == "response.completed":
                     response_id = ev.response.id
-                    ctx.last_response_id = response_id  # 回写，供会话下一轮延续
+                    # full 模式下不依赖模型侧响应指针，避免下一轮误用失效 id。
+                    ctx.last_response_id = None if full_history else response_id
                     usage.add(ev.response.usage)
                 elif ev.type in ("response.failed", "response.incomplete", "error"):
                     raise AgentModelError()
@@ -558,7 +590,7 @@ async def run_agent_stream(
             yield {"event": "run.completed", "data": {"run_id": ctx.run_id}}
             return
 
-        pending_input = []
+        next_input: list[dict] = list(pending_input) if full_history else []
         for call in pending_calls:
             yield {"event": "tool.started", "data": {"tool": call.name}}
             result = await execute_tool(call.name, call.arguments, ctx)
@@ -571,12 +603,15 @@ async def run_agent_stream(
                     "duration_ms": result.duration_ms,
                 },
             }
-            pending_input.append(
+            if full_history:
+                next_input.append(_function_call_item(call))
+            next_input.append(
                 {
                     "type": "function_call_output",
                     "call_id": call.call_id,
                     "output": result.content,
                 }
             )
+        pending_input = next_input
 
     raise AgentTurnLimitError()

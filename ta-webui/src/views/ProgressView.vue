@@ -120,7 +120,7 @@ onMounted(() => {
                 演示数据
               </span>
             </div>
-            <p class="mt-1 text-xs text-slate-400">{{ session.email ?? "未登录" }}</p>
+            <p class="mt-1 text-xs text-slate-400">{{ session.username ?? "未登录" }}</p>
           </div>
         </div>
 

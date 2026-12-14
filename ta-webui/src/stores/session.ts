@@ -3,7 +3,7 @@ import { defineStore } from "pinia";
 
 import * as authApi from "@/api/auth.ts";
 import { setAuthToken } from "@/api/client.ts";
-import { demoMode } from "@/config.ts";
+import { agentBackendMode, demoMode } from "@/config.ts";
 import type { Credentials, Role } from "@/types/index.ts";
 import { resetDomainStores } from "./reset.ts";
 
@@ -11,28 +11,37 @@ const STORAGE_KEY = "ta.session";
 
 interface Session {
   readonly token: string;
-  readonly email: string;
+  readonly username: string;
   readonly role: Role;
 }
 
 const DEMO_SESSION: Session = {
   token: "demo-token",
-  email: "demo@edututor.local",
+  username: "demo",
   role: "admin",
 };
 
 function loadSession(): Session | null {
   const raw = localStorage.getItem(STORAGE_KEY);
+
+  // 纯前端演示：没有本地登录态时直接进入 demo 管理员。
+  // 混合模式必须走真实后端登录，不能用 demo-token 冒充 JWT。
   if (raw === null) {
-    return demoMode ? DEMO_SESSION : null;
+    return demoMode && !agentBackendMode ? DEMO_SESSION : null;
   }
 
   try {
     const parsed = JSON.parse(raw) as Partial<Session>;
-    if (typeof parsed.token === "string" && typeof parsed.email === "string") {
+    if (typeof parsed.token === "string" && typeof parsed.username === "string") {
+      // 从纯演示切到后端模式时，旧的 demo-token 不再可用。
+      if (agentBackendMode && parsed.token === DEMO_SESSION.token) {
+        localStorage.removeItem(STORAGE_KEY);
+        return null;
+      }
+
       return {
         token: parsed.token,
-        email: parsed.email,
+        username: parsed.username,
         role: parsed.role === "admin" ? "admin" : "learner",
       };
     }
@@ -41,7 +50,7 @@ function loadSession(): Session | null {
   }
 
   localStorage.removeItem(STORAGE_KEY);
-  return demoMode ? DEMO_SESSION : null;
+  return demoMode && !agentBackendMode ? DEMO_SESSION : null;
 }
 
 export const useSessionStore = defineStore("session", () => {
@@ -49,11 +58,11 @@ export const useSessionStore = defineStore("session", () => {
 
   setAuthToken(session.value?.token ?? null);
 
-  const email = computed(() => session.value?.email ?? null);
+  const username = computed(() => session.value?.username ?? null);
   const role = computed<Role>(() => session.value?.role ?? "learner");
   const isAuthenticated = computed(() => session.value !== null);
   const isAdmin = computed(() => session.value?.role === "admin");
-  const userName = computed(() => session.value?.email.split("@")[0] ?? "学习者");
+  const userName = computed(() => session.value?.username ?? "学习者");
   const initial = computed(() => (userName.value.slice(0, 1) || "?").toUpperCase());
 
   function persist(next: Session | null): void {
@@ -67,25 +76,35 @@ export const useSessionStore = defineStore("session", () => {
     }
   }
 
-  function adopt(token: string, loginEmail: string, nextRole: Role): void {
-    persist({ token, email: loginEmail, role: nextRole });
+  function adopt(token: string, loginUsername: string, nextRole: Role): void {
+    persist({ token, username: loginUsername, role: nextRole });
+  }
+
+  function roleFor(loginUsername: string, nextRole?: Role): Role {
+    if (nextRole !== undefined) {
+      return nextRole;
+    }
+    // 后端目前只返回 token，没有角色字段；演示账号默认给管理员权限，
+    // 其他账号按学习者处理，避免把管理页暴露给普通用户。
+    return agentBackendMode && loginUsername === "demo" ? "admin" : "learner";
   }
 
   async function login(credentials: Credentials): Promise<void> {
     const result = await authApi.login(credentials);
-    adopt(result.access_token, credentials.email, result.role);
+    adopt(result.access_token, credentials.username, roleFor(credentials.username, result.role));
   }
 
   async function register(credentials: Credentials): Promise<void> {
-    const result = await authApi.register(credentials);
-    adopt(result.access_token, credentials.email, result.role);
+    // 后端注册接口只返回用户信息，不返回 token；注册成功后立刻登录。
+    await authApi.register(credentials);
+    await login(credentials);
   }
 
-  function enterDemo(): void {
+  async function enterDemo(): Promise<void> {
     if (!demoMode) {
       return;
     }
-    adopt(DEMO_SESSION.token, DEMO_SESSION.email, DEMO_SESSION.role);
+    adopt(DEMO_SESSION.token, DEMO_SESSION.username, DEMO_SESSION.role);
   }
 
   function logout(): void {
@@ -95,7 +114,7 @@ export const useSessionStore = defineStore("session", () => {
 
   return {
     session,
-    email,
+    username,
     role,
     isAuthenticated,
     isAdmin,

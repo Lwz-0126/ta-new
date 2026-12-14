@@ -2,19 +2,33 @@ import { computed, ref } from "vue";
 import { defineStore } from "pinia";
 
 import { createSession, listMessages, streamMessage } from "@/api/agent.ts";
-import type { ChatMessage } from "@/types/index.ts";
+import { agentBackendMode } from "@/config.ts";
+import { ApiError, type ChatMessage } from "@/types/index.ts";
 import { errorMessage } from "@/utils/errors.ts";
 
 const VOICE_KEY = "ta.voice";
+const SESSION_KEY = "ta.chatSession";
 
 function loadVoiceEnabled(): boolean {
   const stored = localStorage.getItem(VOICE_KEY);
   return stored === null ? true : stored === "true";
 }
 
+function loadSessionId(): string | null {
+  return agentBackendMode ? localStorage.getItem(SESSION_KEY) : null;
+}
+
+function saveSessionId(id: string | null): void {
+  if (id === null) {
+    localStorage.removeItem(SESSION_KEY);
+  } else {
+    localStorage.setItem(SESSION_KEY, id);
+  }
+}
+
 export const useChatStore = defineStore("chat", () => {
   const messages = ref<ChatMessage[]>([]);
-  const sessionId = ref<string | null>(null);
+  const sessionId = ref<string | null>(loadSessionId());
   const sending = ref(false);
   const initialized = ref(false);
   const error = ref<string | null>(null);
@@ -38,13 +52,30 @@ export const useChatStore = defineStore("chat", () => {
     initialized.value = true;
     error.value = null;
 
+    const context = { courseId: nextCourseId, unitId: nextUnitId };
+
     try {
+      // 后端模式下刷新页面时优先恢复上一个会话；会话不属于当前用户或被删除时，
+      // 后端返回 AGENT_SESSION_NOT_FOUND，这里自动新建，不把错误抛给页面。
+      const stored = loadSessionId();
+      if (stored !== null) {
+        try {
+          messages.value = await listMessages(stored, context);
+          sessionId.value = stored;
+          return;
+        } catch (cause) {
+          if (!(cause instanceof ApiError && cause.code === "AGENT_SESSION_NOT_FOUND")) {
+            throw cause;
+          }
+          saveSessionId(null);
+          sessionId.value = null;
+        }
+      }
+
       const created = await createSession(nextCourseId);
       sessionId.value = created.id;
-      messages.value = await listMessages(created.id, {
-        courseId: nextCourseId,
-        unitId: nextUnitId,
-      });
+      saveSessionId(agentBackendMode ? created.id : null);
+      messages.value = await listMessages(created.id, context);
     } catch (cause) {
       error.value = errorMessage(cause);
     }
@@ -73,6 +104,7 @@ export const useChatStore = defineStore("chat", () => {
         const created = await createSession(courseId.value);
         currentSessionId = created.id;
         sessionId.value = currentSessionId;
+        saveSessionId(agentBackendMode ? currentSessionId : null);
       } catch (cause) {
         error.value = errorMessage(cause);
         return null;
@@ -111,8 +143,11 @@ export const useChatStore = defineStore("chat", () => {
             }
             appendText(assistantId, chunk);
           },
-          onToolStarted: () => {
-            toolStatus.value = "正在查阅资料…";
+          onToolStarted: (tool) => {
+            toolStatus.value =
+              tool === "search_course_materials"
+                ? "正在查阅课程资料…"
+                : `正在调用 ${tool}…`;
           },
           onToolCompleted: () => {
             toolStatus.value = null;
@@ -157,6 +192,7 @@ export const useChatStore = defineStore("chat", () => {
     streamController?.abort();
     messages.value = [];
     sessionId.value = null;
+    saveSessionId(null);
     error.value = null;
     initialized.value = false;
     await init(courseId.value, unitId.value);
@@ -166,6 +202,7 @@ export const useChatStore = defineStore("chat", () => {
     streamController?.abort();
     messages.value = [];
     sessionId.value = null;
+    saveSessionId(null);
     sending.value = false;
     initialized.value = false;
     error.value = null;

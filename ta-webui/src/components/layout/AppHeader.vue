@@ -114,7 +114,7 @@ watch(
           <div
             class="absolute right-0 top-10 w-56 rounded-xl border border-slate-200 bg-white p-3 shadow-[0_12px_40px_rgba(15,23,42,0.12)]"
           >
-            <p class="truncate text-xs font-medium text-slate-800">{{ session.email }}</p>
+            <p class="truncate text-xs font-medium text-slate-800">{{ session.username }}</p>
             <p class="mt-0.5 text-[10px] text-slate-400">
               {{ session.isAdmin ? "管理员" : "学习者" }}
             </p>
@@ -173,7 +173,7 @@ watch(
           @click="logout"
         >
           <AppIcon name="logout" class="text-[18px]" />
-          退出登录（{{ session.email }}）
+          退出登录（{{ session.username }}）
         </button>
         <button
           v-else

@@ -4,7 +4,7 @@ import { defineConfig } from "vite-plus";
 
 const apiProxy = {
   "/api": {
-    target: "http://127.0.0.1:8000",
+    target: "http://127.0.0.1:3000",
     changeOrigin: true,
     rewrite: (path: string) => path.replace(/^\/api/, ""),
   },

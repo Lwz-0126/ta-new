@@ -17,6 +17,7 @@ uv run dev            # 启动开发服务器
 ```
 
 - `uv run dev` 默认监听 `http://127.0.0.1:3000` 并开启热重载，默认地址由 `scripts/dev.py` 中的 `DEV_HOST` 与 `DEV_PORT` 控制。
+- **Windows 下若终端已激活 conda（如 `base`）**，热重载模式会用系统 Python（缺少项目依赖）启动 worker，导致对话报「模型请求未正常完成」；此时改用 `uv run dev --no-reload`，或先 `conda deactivate` 再启动。
 - 交互式接口文档：<http://127.0.0.1:3000/docs>，OpenAPI 描述：`/openapi.json`。
 - 可通过 `uv run dev --help` 查看全部参数，例如 `--port 3001` 更换端口、`--host` 指定监听地址、`--no-reload` 关闭热重载。
 - 也可使用原生 uvicorn 启动：`uv run uvicorn main:app --port 3000 --reload`。
@@ -41,8 +42,10 @@ dev
 | `SECRET_KEY` | JWT 签名密钥，泄露将导致登录态可被伪造 | **必填**，生产环境务必使用随机长串 |
 | `ALGORITHM` | JWT 签名算法 | `HS256` |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | Token 有效期，单位为分钟 | `1440` |
-| `OPENAI_API_KEY` | OpenAI API 密钥，供智能体模块调用大模型 | **必填** |
-| `OPENAI_MODEL` | OpenAI 模型名 | `gpt-4.1` |
+| `OPENAI_API_KEY` | 模型 API 密钥（OpenAI / DeepSeek 等），供智能体模块调用大模型 | **必填** |
+| `OPENAI_MODEL` | 模型名 | `gpt-4.1` |
+| `OPENAI_BASE_URL` | 兼容 Responses API 的中转地址，例如 DeepSeek | 空，使用官方地址 |
+| `OPENAI_TOOL_HISTORY` | 工具调用历史模式：`previous_response` 或 `full` | `previous_response` |
 | `AGENT_MAX_TURNS` | 单轮问答最多允许几次工具调用 | `5` |
 | `AGENT_HISTORY_MESSAGES` | `previous_response_id` 失效时重放的历史消息条数 | `20` |
 
@@ -98,6 +101,23 @@ scripts/                 开发期工具脚本，应用运行时不导入
 - `previous_response_id` 失效时，后端用最近 `AGENT_HISTORY_MESSAGES` 条消息重放上下文，不依赖模型侧长期保存；
 - SSE 事件固定为 `message.delta`、`tool.started`、`tool.completed`、`run.completed`、`error`；
 - 同一会话的请求在进程内串行执行，避免并发改写对话指针；多 worker 部署时需替换为分布式锁。
+
+### 使用真实模型
+
+`uv run dev` 启动的是真实后端，模型客户端在启动时读取 `.env`（见上方「配置」表）。首次启动前确认已按 `.env.example` 填好 `OPENAI_API_KEY`、`OPENAI_MODEL`、`OPENAI_BASE_URL` 等字段。
+
+DeepSeek 示例（**不要提交 `.env`**）：
+
+```dotenv
+OPENAI_API_KEY=你的密钥
+OPENAI_BASE_URL=https://api.deepseek.com
+OPENAI_MODEL=deepseek-v4-pro
+OPENAI_TOOL_HISTORY=full
+```
+
+DeepSeek 兼容 Responses API，但跨响应不认上一轮的 `function_call_output`，因此工具循环必须把 `function_call` 和 `function_call_output` 一起放回 `input` 重放；这就是 `OPENAI_TOOL_HISTORY=full` 的作用。使用 OpenAI 官方接口时保持 `previous_response` 即可。
+
+前端 `ta-webui` 支持混合模式：保持 `VITE_DEMO_MODE=true`，同时设置 `VITE_AGENT_BACKEND=true`，课程 / 知识库继续用前端演示数据，聊天、工具清单和提示词清单走后端真实接口。启动后端后，在 `ta-webui` 运行 `pnpm dev`，打开 `http://localhost:5173` 即可。
 
 ## 常用命令
 

@@ -4,7 +4,7 @@ import { useRoute, useRouter } from "vue-router";
 
 import AppLogo from "@/components/layout/AppLogo.vue";
 import AppIcon, { type IconName } from "@/components/ui/AppIcon.vue";
-import { demoMode } from "@/config.ts";
+import { agentBackendMode, demoMode } from "@/config.ts";
 import { useSessionStore } from "@/stores/session.ts";
 import { useSystemStore } from "@/stores/system.ts";
 import { apiErrorMessage } from "@/utils/errors.ts";
@@ -16,9 +16,10 @@ const system = useSystemStore();
 
 const mode = ref<"login" | "register">("login");
 const submitting = ref(false);
+const enteringDemo = ref(false);
 const errorMessage = ref<string | null>(null);
 const apiOnline = ref(false);
-const form = reactive({ email: "", password: "" });
+const form = reactive({ username: "", password: "" });
 
 const isRegister = computed(() => mode.value === "register");
 const next = computed(() => {
@@ -40,16 +41,21 @@ function showError(message: string): void {
 }
 
 async function submit(): Promise<void> {
-  const email = form.email.trim();
+  const username = form.username.trim();
   const password = form.password;
 
-  if (!email || !password) {
-    showError("请填写邮箱和密码");
+  if (!username || !password) {
+    showError("请填写用户名和密码");
     return;
   }
 
-  if (isRegister.value && password.length < 8) {
-    showError("注册密码至少 8 位");
+  if (isRegister.value && username.length < 3) {
+    showError("用户名至少 3 位");
+    return;
+  }
+
+  if (isRegister.value && password.length < 6) {
+    showError("注册密码至少 6 位");
     return;
   }
 
@@ -58,9 +64,9 @@ async function submit(): Promise<void> {
 
   try {
     if (isRegister.value) {
-      await session.register({ email, password });
+      await session.register({ username, password });
     } else {
-      await session.login({ email, password });
+      await session.login({ username, password });
     }
     await router.replace(next.value);
   } catch (error) {
@@ -71,8 +77,19 @@ async function submit(): Promise<void> {
 }
 
 async function enterDemo(): Promise<void> {
-  session.enterDemo();
-  await router.replace(next.value);
+  enteringDemo.value = true;
+  errorMessage.value = null;
+
+  try {
+    await session.enterDemo();
+    await router.replace(next.value);
+  } catch (error) {
+    showError(
+      apiErrorMessage(error, "进入演示模式失败，请稍后重试"),
+    );
+  } finally {
+    enteringDemo.value = false;
+  }
 }
 
 onMounted(async () => {
@@ -136,7 +153,7 @@ onMounted(async () => {
               <h2 class="text-lg font-semibold tracking-tight text-slate-900">
                 {{ isRegister ? "创建账号" : "登录" }}
               </h2>
-              <p class="mt-0.5 text-xs text-slate-500">使用邮箱和密码继续</p>
+              <p class="mt-0.5 text-xs text-slate-500">使用用户名和密码继续</p>
             </div>
           </div>
 
@@ -175,13 +192,13 @@ onMounted(async () => {
 
           <form class="mt-6 space-y-4" @submit.prevent="submit">
             <label class="block">
-              <span class="mb-1.5 block text-xs font-medium text-slate-600">邮箱</span>
+              <span class="mb-1.5 block text-xs font-medium text-slate-600">用户名</span>
               <input
-                v-model="form.email"
-                type="email"
-                autocomplete="email"
+                v-model="form.username"
+                type="text"
+                autocomplete="username"
                 required
-                placeholder="you@example.com"
+                placeholder="demo 或 you@example.com"
                 class="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-slate-400 focus:bg-white"
               />
             </label>
@@ -193,7 +210,7 @@ onMounted(async () => {
                 type="password"
                 :autocomplete="isRegister ? 'new-password' : 'current-password'"
                 required
-                :placeholder="isRegister ? '至少 8 位' : '请输入密码'"
+                :placeholder="isRegister ? '至少 6 位' : '请输入密码'"
                 class="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-slate-400 focus:bg-white"
               />
             </label>
@@ -223,12 +240,13 @@ onMounted(async () => {
           </form>
 
           <button
-            v-if="demoMode"
+            v-if="demoMode && !agentBackendMode"
             type="button"
-            class="mt-3 flex h-10 w-full items-center justify-center rounded-xl border border-slate-200 bg-white text-sm font-medium text-slate-700 transition hover:bg-slate-50"
+            :disabled="enteringDemo || submitting"
+            class="mt-3 flex h-10 w-full items-center justify-center rounded-xl border border-slate-200 bg-white text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-progress disabled:opacity-60"
             @click="enterDemo"
           >
-            免登录进入演示模式
+            {{ enteringDemo ? "正在进入…" : "免登录进入演示模式" }}
           </button>
 
           <div class="mt-6 flex items-center justify-between text-[11px] text-slate-400">

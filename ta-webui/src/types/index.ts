@@ -18,14 +18,19 @@ export interface ReadinessResponse {
 export type Role = "learner" | "admin";
 
 export interface Credentials {
-  readonly email: string;
+  readonly username: string;
   readonly password: string;
+}
+
+export interface UserPublic {
+  id: number;
+  username: string;
 }
 
 export interface TokenResponse {
   access_token: string;
   token_type: string;
-  role: Role;
+  role?: Role;
 }
 
 export interface Session {

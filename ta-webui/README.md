@@ -4,7 +4,7 @@
 
 ```bash
 pnpm install
-pnpm dev        # 默认监听 http://localhost:5173，/api 代理到 127.0.0.1:8000
+pnpm dev        # 默认监听 http://localhost:5173，/api 代理到 127.0.0.1:3000
 ```
 
 ## 页面
@@ -18,7 +18,7 @@ pnpm dev        # 默认监听 http://localhost:5173，/api 代理到 127.0.0.1:
 | `/admin` | 管理控制台 | 服务状态与管理入口 |
 | `/admin/resources` | 资源库 | 资料上传、解析状态与切片详情 |
 | `/admin/agent` | 智能体 | 工具与提示词版本管理 |
-| `/login` | 登录 / 注册 | 接入 FastAPI 认证，首个注册用户成为管理员 |
+| `/login` | 登录 / 注册 | 接入 FastAPI 认证，使用用户名和密码 |
 | `/system` | 系统状态 | `/health` 与 `/ready` 状态探针 |
 
 ## 技术栈
@@ -34,7 +34,7 @@ src/
 ├── main.ts / App.vue      应用入口与 401 全局失效处理
 ├── assets/styles.css      Tailwind 入口、Markdown 与 Toast 过渡样式
 ├── router/index.ts        路由表与登录、管理员权限守卫
-├── config.ts              统一导出 apiBaseUrl 与 demoMode 开关
+├── config.ts              统一导出 apiBaseUrl、demoMode 与 agentBackendMode 开关
 ├── types/                 最底层领域模型、ApiError 与 FieldError
 ├── api/                   唯一 HTTP 请求层，统一超时、Bearer Token、401 与取消控制
 ├── utils/                 纯函数工具层，仅依赖 types/
@@ -67,11 +67,26 @@ components ─┘      ├─→ api ──(dynamic)─→ demo（演示分支�
 ## 认证与演示
 
 - 除 `/login` 外，所有页面均通过路由守卫要求先登录，未登录会跳转到 `/login?next=...`。
-- 真实登录与注册调用 `/api/auth/login` 与 `/api/auth/register`，会话保存在 `localStorage` 的 `ta.session` 中。
-- 开发环境 `demoMode` 默认开启，课程、进度、资源、工具和导师回复来自 `src/demo/`，认证仍走真实 FastAPI。
-- 第一个注册用户自动成为管理员，后续注册用户为学习者。
-- 关闭演示模式：在 `.env.local` 中设置 `VITE_DEMO_MODE=false`，并确保后端服务运行在 `8000` 端口。
-- 管理员页面按 `session.isAdmin` 控制，路由通过 `meta.requiresAdmin` 守卫，后端尚未校验角色。
+- 真实登录与注册调用 `/api/auth/login` 与 `/api/auth/register`，请求体字段是 `username` 和 `password`；会话保存在 `localStorage` 的 `ta.session` 中。
+- 开发环境 `demoMode` 默认开启，课程、进度、资源来自 `src/demo/`；纯演示模式会自动进入 demo 管理员。
+- **混合演示模式**：保持 `VITE_DEMO_MODE=true`，同时设置 `VITE_AGENT_BACKEND=true`。这样课程和知识库仍用演示数据，但聊天、工具清单、提示词清单走真实后端。
+- 后端默认运行在 `3000`，Vite 的 `/api` 代理目标已对齐；聊天会话 id 存在 `localStorage` 的 `ta.chatSession`，刷新页面会恢复上一个后端会话。
+- 管理员页面按 `session.isAdmin` 控制，路由通过 `meta.requiresAdmin` 守卫；后端暂未返回角色字段，混合模式下演示账号 `demo` 默认按管理员处理。
+- 完全关闭演示模式：在 `.env.local` 中设置 `VITE_DEMO_MODE=false`。注意课程、资源等接口尚未实现，聊天以外的页面会报错，演示 agent 模块时不要这样配。
+
+### 混合模式启动
+
+```bash
+# 终端 1：真实后端（读 .env 里的模型配置）
+cd ta-backend
+uv run dev
+
+# 终端 2：前端
+cd ta-webui
+pnpm dev
+```
+
+打开 `http://localhost:5173`，用真实账号登录（首次先在登录页注册）。聊天页右上角出现“后端 Agent”标记，说明 SSE 请求已经打到后端。
 
 ## 对话与语音
 
