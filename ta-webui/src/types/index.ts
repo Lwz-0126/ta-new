@@ -37,6 +37,14 @@ export interface Session {
   id: string;
 }
 
+export interface SessionInfo {
+  id: string;
+  title: string;
+  course_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface TutorContext {
   courseId: string | null;
   unitId: string | null;
@@ -58,11 +66,14 @@ export interface ToolRun {
   ok: boolean;
   duration_ms: number;
   error?: string | null;
+  truncated?: boolean;
 }
 
 export interface RunSummary {
   id: string;
   status: string;
+  prompt_version: string;
+  prompt_hash: string;
   model: string;
   model_calls: number;
   tools: ToolRun[];

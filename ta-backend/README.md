@@ -48,6 +48,9 @@ dev
 | `OPENAI_TOOL_HISTORY` | 工具调用历史模式：`previous_response` 或 `full` | `previous_response` |
 | `AGENT_MAX_TURNS` | 单轮问答最多允许几次工具调用 | `5` |
 | `AGENT_HISTORY_MESSAGES` | `previous_response_id` 失效时重放的历史消息条数 | `20` |
+| `AGENT_RUN_TIMEOUT_SECONDS` | 单次问答总超时，兜住慢模型与长循环 | `180` |
+| `AGENT_ALLOW_EXTERNAL_TOOLS` | 是否放行 `external` 副作用工具 | `false` |
+| `AGENT_ALLOW_PAID_TOOLS` | 是否放行 `paid` 副作用工具 | `false` |
 
 ## 目录结构
 
@@ -117,6 +120,10 @@ OPENAI_TOOL_HISTORY=full
 ```
 
 DeepSeek 兼容 Responses API，但跨响应不认上一轮的 `function_call_output`，因此工具循环必须把 `function_call` 和 `function_call_output` 一起放回 `input` 重放；这就是 `OPENAI_TOOL_HISTORY=full` 的作用。使用 OpenAI 官方接口时保持 `previous_response` 即可。
+
+工具按 `side_effect` 分级：`read` 工具自动执行；`external` 和 `paid` 工具默认拒绝，模型会收到“需要审批或配置未启用”的可读反馈。确认风险后再把对应 `AGENT_ALLOW_*_TOOLS` 设为 `true`，并接入正式的审批流程。注册工具时参数模型必须是 strict 的：所有字段都必填，不能有默认值。
+
+每次运行会把当轮实际下发给模型的完整提示词与 SHA-256 摘要写入 `agent_run`，修改教学规范时请同步提升 `PROMPT_VERSION`。老数据库在启动时由 Agent 模块的轻量列检查补齐 `prompt_text` / `prompt_hash`，无需手动迁移。
 
 前端 `ta-webui` 支持混合模式：保持 `VITE_DEMO_MODE=true`，同时设置 `VITE_AGENT_BACKEND=true`，课程 / 知识库继续用前端演示数据，聊天、工具清单和提示词清单走后端真实接口。启动后端后，在 `ta-webui` 运行 `pnpm dev`，打开 `http://localhost:5173` 即可。
 

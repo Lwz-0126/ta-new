@@ -41,6 +41,12 @@ class Settings(BaseSettings):
     # Agent 循环：单轮最多几次工具调用；response_id 失效时最多重放多少条历史消息
     agent_max_turns: int = 5
     agent_history_messages: int = 20
+    # 单次问答的总超时（秒）；工具级超时之外兜住慢模型或长循环。
+    agent_run_timeout_seconds: int = 180
+
+    # 副作用工具默认拒绝执行；确认风险后由环境配置显式开启。
+    agent_allow_external_tools: bool = False
+    agent_allow_paid_tools: bool = False
 
 
 settings = Settings()  # type: ignore[call-arg]

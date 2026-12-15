@@ -5,15 +5,17 @@
 捕获 ServiceError 并推一条 error 事件收尾。
 """
 
+import asyncio
 import json
 import logging
 from contextlib import aclosing
-from typing import Annotated
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlmodel import Session as DbSession
 
+from core.config import settings
 from core.database import SessionDep, enging
 from core.errors import ServiceError
 from modules.agent import service
@@ -26,6 +28,8 @@ from modules.agent.schemas import (
     SendMessageRequest,
     Session,
     SessionCreate,
+    SessionInfo,
+    SessionPatch,
     ToolInfo,
 )
 from modules.agent.tools import TOOL_INFOS
@@ -52,12 +56,39 @@ def create_session(
     return Session(id=service.create_session(session, user.id, req.course_id))
 
 
+@router.get("/sessions", response_model=list[SessionInfo])
+def list_sessions(session: SessionDep, user: CurrentUser) -> list[SessionInfo]:
+    """列出当前用户的会话，按最近更新排序。"""
+    return service.list_sessions(session, user.id)
+
+
+@router.patch("/sessions/{session_id}", response_model=SessionInfo)
+def rename_session(
+    session_id: str, req: SessionPatch, session: SessionDep, user: CurrentUser
+) -> SessionInfo:
+    """重命名会话标题。"""
+    return service.rename_session(session, session_id, user.id, req.title)
+
+
+@router.delete("/sessions/{session_id}")
+def delete_session(
+    session_id: str, session: SessionDep, user: CurrentUser
+) -> dict[str, bool]:
+    """删除会话及其消息、运行记录。"""
+    service.delete_session(session, session_id, user.id)
+    return {"deleted": True}
+
+
 @router.get("/sessions/{session_id}/messages", response_model=list[ChatMessage])
 def list_messages(
-    session_id: str, session: SessionDep, user: CurrentUser
+    session_id: str,
+    session: SessionDep,
+    user: CurrentUser,
+    limit: int = Query(default=200, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
 ) -> list[ChatMessage]:
-    """返回该会话的消息历史。"""
-    return service.list_messages(session, session_id, user.id)
+    """返回该会话最近一页消息历史，按时间正序。"""
+    return service.list_messages(session, session_id, user.id, limit=limit, offset=offset)
 
 
 @router.get("/sessions/{session_id}/runs", response_model=list[RunSummary])
@@ -111,30 +142,80 @@ async def send_message_stream(
     async def event_stream():
         if await request.is_disconnected():
             return
-        # 流式响应可能持续十几秒，单独持有一个短生命周期 Session，避免依赖注入的
-        # 会话在响应头返回后就被关闭（不同 FastAPI 版本的清理时机不完全一致）。
-        with DbSession(enging) as db:
+
+        # 用队列把 service 的流与 HTTP 响应解耦：模型长时间没 token 时也能发心跳，
+        # 避免 Nginx / 网关因为空闲而提前断开 SSE。
+        events: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+        heartbeat_seconds = 15
+
+        async def pump() -> None:
             try:
-                async with aclosing(
-                    service.stream_message(
-                        db, session_id, req.text, user.id, req.unit_id
+                # 流式响应可能持续十几秒，单独持有一个短生命周期 Session，避免依赖注入的
+                # 会话在响应头返回后就被关闭（不同 FastAPI 版本的清理时机不完全一致）。
+                with DbSession(enging) as db:
+                    async with asyncio.timeout(settings.agent_run_timeout_seconds):
+                        async with aclosing(
+                            service.stream_message(
+                                db, session_id, req.text, user.id, req.unit_id
+                            )
+                        ) as stream:
+                            async for ev in stream:
+                                await events.put(("event", ev))
+            except Exception as exc:  # noqa: BLE001 - 流内必须把未预期异常转成 error 事件
+                await events.put(("error", exc))
+            finally:
+                await events.put(("done", None))
+
+        task = asyncio.create_task(pump())
+        try:
+            while True:
+                if await request.is_disconnected():
+                    return
+                try:
+                    kind, payload = await asyncio.wait_for(
+                        events.get(), timeout=heartbeat_seconds
                     )
-                ) as stream:
-                    async for ev in stream:
-                        if await request.is_disconnected():
-                            return
-                        yield encode_sse(ev["event"], ev["data"])
-            except ServiceError as exc:
-                yield encode_sse("error", {"code": exc.code, "detail": exc.detail})
-            except Exception:
-                logger.exception("流式问答异常：session=%s", session_id)
-                yield encode_sse(
-                    "error",
-                    {
-                        "code": service.AgentInternalError.code,
-                        "detail": service.AgentInternalError.default_detail,
-                    },
-                )
+                except TimeoutError:
+                    yield ": keep-alive\n\n"
+                    continue
+
+                if kind == "event":
+                    yield encode_sse(payload["event"], payload["data"])
+                elif kind == "error":
+                    if isinstance(payload, ServiceError):
+                        yield encode_sse(
+                            "error",
+                            {
+                                "code": payload.code,
+                                "status": payload.status_code,
+                                "detail": payload.detail,
+                            },
+                        )
+                    elif isinstance(payload, TimeoutError):
+                        yield encode_sse(
+                            "error",
+                            {
+                                "code": service.AgentModelTimeoutError.code,
+                                "status": service.AgentModelTimeoutError.status_code,
+                                "detail": service.AgentModelTimeoutError.default_detail,
+                            },
+                        )
+                    else:
+                        logger.exception("流式问答异常：session=%s", session_id)
+                        yield encode_sse(
+                            "error",
+                            {
+                                "code": service.AgentInternalError.code,
+                                "status": service.AgentInternalError.status_code,
+                                "detail": service.AgentInternalError.default_detail,
+                            },
+                        )
+                    break
+                elif kind == "done":
+                    break
+        finally:
+            if not task.done():
+                task.cancel()
 
     return StreamingResponse(
         event_stream(),

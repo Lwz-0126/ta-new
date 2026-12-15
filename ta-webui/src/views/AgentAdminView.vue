@@ -38,8 +38,8 @@ onMounted(() => {
     <div
       class="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs leading-5 text-blue-800"
     >
-      这里是只读视图：提示词是随代码评审和发布的代码资产，不在线编辑；工具由各模块实现并通过
-      ToolProvider 注入。
+      这里是只读视图：提示词是随代码评审和发布的代码资产，不在线编辑；工具由各模块通过
+      register_tool 注册。
     </div>
 
     <div class="grid gap-4 xl:grid-cols-[1.5fr_1fr]">

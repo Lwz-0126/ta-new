@@ -13,12 +13,32 @@
 from datetime import UTC, datetime
 from enum import StrEnum
 
+from sqlalchemy import inspect, text
+from sqlalchemy.engine import Engine
 from sqlmodel import Field, SQLModel
 
 
 def utcnow() -> datetime:
     """统一的时间戳来源，避免各文件各写一遍 datetime.now(UTC)。"""
     return datetime.now(UTC)
+
+
+def ensure_run_columns(engine: Engine) -> None:
+    """为已有 agent_run 表补列；create_all 只建新表，不会改已有表结构。"""
+    inspector = inspect(engine)
+    if "agent_run" not in inspector.get_table_names():
+        return
+    existing = {column["name"] for column in inspector.get_columns("agent_run")}
+    statements: list[str] = []
+    if "prompt_text" not in existing:
+        statements.append("ALTER TABLE agent_run ADD COLUMN prompt_text TEXT NOT NULL DEFAULT ''")
+    if "prompt_hash" not in existing:
+        statements.append("ALTER TABLE agent_run ADD COLUMN prompt_hash TEXT NOT NULL DEFAULT ''")
+    if not statements:
+        return
+    with engine.begin() as conn:
+        for statement in statements:
+            conn.execute(text(statement))
 
 
 class RunStatus(StrEnum):
@@ -74,6 +94,9 @@ class AgentRun(SQLModel, table=True):
     user_id: int = Field(foreign_key="user.id", index=True)
     status: str = Field(default=RunStatus.RUNNING)
     prompt_version: str = ""
+    # 当轮实际下发给模型的完整 instructions 与摘要，便于回放历史运行效果。
+    prompt_text: str = ""
+    prompt_hash: str = ""
     model: str = ""
     model_calls: int = 0
     tools_json: str = "[]"

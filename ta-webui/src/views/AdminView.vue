@@ -102,7 +102,7 @@ onMounted(() => {
           </li>
           <li class="flex gap-2">
             <AppIcon name="pending" class="text-[15px] text-slate-400" />
-            课程、进度、资源、智能体接口目前是 501 占位。
+            课程、进度、资源接口仍是 501 占位；智能体工具与提示词查询已接入真实后端。
           </li>
           <li class="flex gap-2">
             <AppIcon name="info" class="text-[15px] text-slate-400" />

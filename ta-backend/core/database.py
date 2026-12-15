@@ -24,12 +24,14 @@ def init_db() -> None:
 
     必须先 import 所有 table=True 的模型，SQLModel.metadata 才知道要建哪些表；
     放在函数内 import 是为了避免 core -> modules 的循环导入。
-    create_all 只建缺失的表，不会修改已有表结构；改字段请用 Alembic 之类的迁移工具。
+    create_all 只建缺失的表。Agent 模块自带轻量列检查，可为已有 agent_run 补新增字段；
+    其他结构性变更仍需 Alembic 之类的迁移工具。
     """
-    from modules.agent import models as agent_models  # noqa: F401
+    from modules.agent import models as agent_models
     from modules.auth import models as auth_models  # noqa: F401
 
     SQLModel.metadata.create_all(enging)
+    agent_models.ensure_run_columns(enging)
     _migrate_agent_columns()
 
 

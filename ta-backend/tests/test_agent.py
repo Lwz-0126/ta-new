@@ -12,13 +12,15 @@ from unittest.mock import patch
 os.environ.setdefault("SECRET_KEY", "test-secret")
 os.environ.setdefault("OPENAI_API_KEY", "test-key")
 
+from openai import OpenAIError
+from pydantic import BaseModel
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine, select
 
-from modules.agent import service
-from modules.agent.models import AgentRun
+from modules.agent import service, tools
+from modules.agent.models import AgentMessage, AgentRun
 from modules.agent.schemas import AgentContext
-from modules.agent.tools import execute_tool
+from modules.agent.tools import RegisteredTool, execute_tool, register_tool
 from modules.auth.models import User
 
 
@@ -26,6 +28,12 @@ class FakeUsage:
     input_tokens = 10
     output_tokens = 5
     total_tokens = 15
+
+
+class FakeStatusError(OpenAIError):
+    def __init__(self, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class FakeCall:
@@ -37,6 +45,25 @@ class FakeCall:
         self.call_id = call_id
 
 
+class FakeReasoning:
+    """模拟 thinking 模型返回的 reasoning 项。"""
+
+    type = "reasoning"
+
+    def __init__(self, text: str = "先想想怎么回答") -> None:
+        self._data = {
+            "type": "reasoning",
+            "id": "rs_1",
+            "summary": [],
+            "content": [{"type": "reasoning_text", "text": text}],
+            "encrypted_content": "enc_1",
+            "status": "completed",
+        }
+
+    def model_dump(self) -> dict:
+        return dict(self._data)
+
+
 class FakeResponse:
     def __init__(self, output: list, output_text: str, response_id: str) -> None:
         self.id = response_id
@@ -46,17 +73,20 @@ class FakeResponse:
 
 
 class FakeResponses:
-    def __init__(self, responses: list[FakeResponse]) -> None:
+    def __init__(self, responses: list[FakeResponse | BaseException]) -> None:
         self._responses = iter(responses)
         self.calls: list[dict] = []
 
     async def create(self, **kwargs) -> FakeResponse:
         self.calls.append(kwargs)
-        return next(self._responses)
+        item = next(self._responses)
+        if isinstance(item, BaseException):
+            raise item
+        return item
 
 
 class FakeClient:
-    def __init__(self, responses: list[FakeResponse]) -> None:
+    def __init__(self, responses: list[FakeResponse | BaseException]) -> None:
         self.responses = FakeResponses(responses)
 
 
@@ -111,6 +141,58 @@ class ToolTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.ok)
         self.assertIn("隔离级别", result.content)
 
+    async def test_search_is_scoped_to_course(self) -> None:
+        result = await execute_tool(
+            "search_course_materials",
+            '{"keyword": "事务"}',
+            AgentContext(user_id=1, run_id="run-scope", course_id="prob-101"),
+        )
+        self.assertTrue(result.ok)
+        self.assertIn("未找到", result.content)
+        self.assertNotIn("ACID", result.content)
+        self.assertIn("条件概率", result.content)
+
+    async def test_long_tool_output_is_truncated(self) -> None:
+        async def long_probe(ctx: AgentContext, args) -> str:
+            return "x" * 5_000
+
+        tools.TOOL_REGISTRY["long_probe"] = RegisteredTool(
+            args_model=tools.SearchArgs,
+            func=long_probe,
+            timeout_ms=5_000,
+            side_effect="read",
+        )
+        try:
+            result = await execute_tool(
+                "long_probe", '{"keyword": "x"}', AgentContext(user_id=1, run_id="run-long")
+            )
+            self.assertTrue(result.truncated)
+            self.assertTrue(result.content.endswith("…（结果已截断）"))
+            self.assertLessEqual(len(result.content), tools._MAX_TOOL_OUTPUT_CHARS + 20)
+        finally:
+            tools.TOOL_REGISTRY.pop("long_probe", None)
+
+    async def test_tool_error_is_redacted(self) -> None:
+        async def bad_probe(ctx: AgentContext, args) -> str:
+            raise RuntimeError("请求失败 token=sk-abcdefghijkl key=secret=abc123")
+
+        tools.TOOL_REGISTRY["bad_probe"] = RegisteredTool(
+            args_model=tools.SearchArgs,
+            func=bad_probe,
+            timeout_ms=5_000,
+            side_effect="read",
+        )
+        try:
+            result = await execute_tool(
+                "bad_probe", '{"keyword": "x"}', AgentContext(user_id=1, run_id="run-redact")
+            )
+            self.assertFalse(result.ok)
+            self.assertNotIn("sk-abcdefghijkl", result.error or "")
+            self.assertNotIn("secret=abc123", result.error or "")
+            self.assertIn("token=***", result.error or "")
+        finally:
+            tools.TOOL_REGISTRY.pop("bad_probe", None)
+
     async def test_unknown_tool(self) -> None:
         result = await execute_tool(
             "no_such_tool", "{}", AgentContext(user_id=1, run_id="run-tool")
@@ -126,6 +208,41 @@ class ToolTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(result.ok)
         self.assertIn("参数不合法", result.content)
+
+    async def test_paid_tool_blocked_unless_enabled(self) -> None:
+        async def probe(ctx: AgentContext, args) -> str:
+            return "不应执行"
+
+        tools.TOOL_REGISTRY["paid_probe"] = RegisteredTool(
+            args_model=tools.SearchArgs,
+            func=probe,
+            timeout_ms=5_000,
+            side_effect="paid",
+        )
+        ctx = AgentContext(user_id=1, run_id="run-side-effect")
+        try:
+            blocked = await execute_tool("paid_probe", '{"keyword": "事务"}', ctx)
+            self.assertFalse(blocked.ok)
+            self.assertIn("配置未启用", blocked.content)
+
+            with patch.object(tools.settings, "agent_allow_paid_tools", True):
+                allowed = await execute_tool("paid_probe", '{"keyword": "事务"}', ctx)
+            self.assertTrue(allowed.ok)
+            self.assertEqual(allowed.content, "不应执行")
+        finally:
+            tools.TOOL_REGISTRY.pop("paid_probe", None)
+
+    def test_register_tool_rejects_optional_fields(self) -> None:
+        class OptionalArgs(BaseModel):
+            keyword: str
+            limit: int = 10
+
+        async def probe(ctx: AgentContext, args: OptionalArgs) -> str:
+            """用于校验 strict schema 的探针工具。"""
+            return ""
+
+        with self.assertRaisesRegex(ValueError, "不允许可选字段"):
+            register_tool(OptionalArgs, side_effect="read")(probe)
 
 
 class AgentServiceTest(unittest.IsolatedAsyncioTestCase):
@@ -148,6 +265,67 @@ class AgentServiceTest(unittest.IsolatedAsyncioTestCase):
     def tearDown(self) -> None:
         self.db.close()
         SQLModel.metadata.drop_all(self.engine)
+        self.engine.dispose()
+
+    def test_model_errors_carry_http_semantics(self) -> None:
+        self.assertEqual(service.AgentModelError.status_code, 502)
+        self.assertEqual(service.AgentModelTimeoutError.status_code, 504)
+        self.assertEqual(service.AgentRateLimitedError.status_code, 429)
+        self.assertEqual(service.AgentSessionNotFound.status_code, 404)
+
+        self.assertIsInstance(
+            service._model_error_for(FakeStatusError(429, "rate limit exceeded")),
+            service.AgentRateLimitedError,
+        )
+        self.assertIsInstance(
+            service._model_error_for(FakeStatusError(504, "gateway timeout")),
+            service.AgentModelTimeoutError,
+        )
+        self.assertIsInstance(
+            service._model_error_for(FakeStatusError(500, "upstream error")),
+            service.AgentModelError,
+        )
+
+    def test_session_lock_entries_expire(self) -> None:
+        service._session_locks.clear()
+        try:
+            with (
+                patch.object(service, "_LOCK_TTL_SECONDS", -1),
+                patch.object(service, "_LOCK_MAX_ENTRIES", 0),
+            ):
+                service._lock_for("old")
+                self.assertIn("old", service._session_locks)
+                service._lock_for("new")
+                self.assertNotIn("old", service._session_locks)
+        finally:
+            service._session_locks.clear()
+
+    def test_session_lifecycle_and_pagination(self) -> None:
+        sessions = service.list_sessions(self.db, self.user.id)
+        self.assertEqual(len(sessions), 1)
+        self.assertEqual(sessions[0].title, "")
+
+        renamed = service.rename_session(self.db, self.session_id, self.user.id, "我的会话")
+        self.assertEqual(renamed.title, "我的会话")
+
+        state = service._get_session(self.db, self.session_id, self.user.id)
+        for index in range(5):
+            service._append_message(self.db, state, "user", f"m{index}")
+
+        first = service.list_messages(
+            self.db, self.session_id, self.user.id, limit=2, offset=0
+        )
+        self.assertEqual([message.content for message in first], ["m3", "m4"])
+        second = service.list_messages(
+            self.db, self.session_id, self.user.id, limit=2, offset=2
+        )
+        self.assertEqual([message.content for message in second], ["m1", "m2"])
+
+        service.delete_session(self.db, self.session_id, self.user.id)
+        with self.assertRaises(service.AgentSessionNotFound):
+            service.list_messages(self.db, self.session_id, self.user.id)
+        self.assertEqual(self.db.exec(select(AgentMessage)).all(), [])
+        self.assertEqual(self.db.exec(select(AgentRun)).all(), [])
 
     async def test_tool_loop_and_persistence(self) -> None:
         fake = FakeClient(
@@ -178,6 +356,9 @@ class AgentServiceTest(unittest.IsolatedAsyncioTestCase):
         run = self.db.exec(select(AgentRun)).one()
         self.assertEqual(run.status, "completed")
         self.assertEqual(run.total_tokens, 30)
+        self.assertEqual(run.prompt_version, "tutor.system.v3")
+        self.assertIn("苏格拉底", run.prompt_text)
+        self.assertEqual(len(run.prompt_hash), 64)
         self.assertIn("search_course_materials", run.tools_json)
 
     async def test_full_history_replays_function_call(self) -> None:
@@ -212,6 +393,165 @@ class AgentServiceTest(unittest.IsolatedAsyncioTestCase):
         items = second_payload["input"]
         self.assertEqual(items[-2]["type"], "function_call")
         self.assertEqual(items[-2]["call_id"], "call_full")
+        self.assertEqual(items[-1]["type"], "function_call_output")
+
+    async def test_reasoning_replayed_before_all_tool_calls(self) -> None:
+        """thinking 模型一轮返回多个工具调用时，reasoning 必须在所有 fc 之前。
+
+        逐对交错（reasoning-fc-out-reasoning-fc-out）会被 DeepSeek 以 400 拒绝。
+        """
+        fake = FakeClient(
+            [
+                FakeResponse(
+                    [
+                        FakeReasoning(),
+                        FakeCall(
+                            "search_course_materials",
+                            '{"keyword": "隔离级别"}',
+                            "call_a",
+                        ),
+                        FakeCall(
+                            "search_course_materials",
+                            '{"keyword": "事务"}',
+                            "call_b",
+                        ),
+                    ],
+                    "",
+                    "resp_1",
+                ),
+                FakeResponse([], "两种都查到了。", "resp_2"),
+            ]
+        )
+        ctx = AgentContext(user_id=self.user.id, run_id="run-reasoning")
+        with (
+            patch.object(service, "client", fake),
+            patch.object(service.settings, "openai_tool_history", "full"),
+        ):
+            reply = await service.run_agent_once("隔离级别和事务？", ctx)
+
+        self.assertEqual(reply, "两种都查到了。")
+        items = fake.responses.calls[1]["input"]
+        # 顺序：user 消息, reasoning, fc_a, fc_b, out_a, out_b
+        self.assertEqual(items[0]["role"], "user")
+        self.assertEqual(
+            [item["type"] for item in items[1:]],
+            [
+                "reasoning",
+                "function_call",
+                "function_call",
+                "function_call_output",
+                "function_call_output",
+            ],
+        )
+        self.assertEqual(items[1]["content"][0]["type"], "reasoning_text")
+        self.assertEqual(items[2]["call_id"], "call_a")
+        self.assertEqual(items[3]["call_id"], "call_b")
+
+    async def test_stream_replays_reasoning_before_tool_calls(self) -> None:
+        """流式路径同样要把 reasoning 回传，且位置在所有工具调用之前。"""
+        reasoning = FakeReasoning()
+        call = FakeCall(
+            "search_course_materials", '{"keyword": "隔离级别"}', "call_stream"
+        )
+
+        class FakeStreamResponsesWithReasoning:
+            def __init__(self) -> None:
+                self.calls: list[dict] = []
+
+            async def create(self, **kwargs) -> FakeStream:
+                self.calls.append(kwargs)
+                if len(self.calls) == 1:
+                    return FakeStream(
+                        [
+                            FakeEvent(
+                                type="response.output_item.done", item=reasoning
+                            ),
+                            FakeEvent(type="response.output_item.done", item=call),
+                            FakeEvent(
+                                type="response.completed",
+                                response=FakeStreamResponse(),
+                            ),
+                        ]
+                    )
+                return FakeStream(
+                    [
+                        FakeEvent(
+                            type="response.output_text.delta", delta="流式回答。"
+                        ),
+                        FakeEvent(
+                            type="response.completed", response=FakeStreamResponse()
+                        ),
+                    ]
+                )
+
+        class StreamResp:
+            def __init__(self) -> None:
+                self.responses = FakeStreamResponsesWithReasoning()
+
+        fake = StreamResp()
+        ctx = AgentContext(user_id=self.user.id, run_id="run-stream-reasoning")
+        with (
+            patch.object(service, "client", fake),
+            patch.object(service.settings, "openai_tool_history", "full"),
+        ):
+            events = [
+                ev
+                async for ev in service.run_agent_stream("隔离级别？", ctx)
+            ]
+
+        self.assertEqual(events[-1]["event"], "run.completed")
+        second_input = fake.responses.calls[1]["input"]
+        self.assertEqual(second_input[1]["type"], "reasoning")
+        self.assertEqual(second_input[2]["type"], "function_call")
+        self.assertEqual(second_input[3]["type"], "function_call_output")
+
+    def test_model_error_exposes_sanitized_upstream_reason(self) -> None:
+        """模型错误必须带出脱敏后的供应商原始原因，而不是只有一句空话。"""
+        err = service._model_error_for(
+            FakeStatusError(400, "reasoning_text must be passed back token=sk-abcdefghijkl")
+        )
+        self.assertIsInstance(err, service.AgentModelError)
+        self.assertIn("reasoning_text must be passed back", err.detail)
+        self.assertNotIn("sk-abcdefghijkl", err.detail)
+        self.assertIn("***", err.detail)
+
+    async def test_replay_recovers_after_later_turn_response_id_invalid(self) -> None:
+        fake = FakeClient(
+            [
+                FakeResponse(
+                    [
+                        FakeCall(
+                            "search_course_materials",
+                            '{"keyword": "隔离级别"}',
+                            "call_replay",
+                        )
+                    ],
+                    "",
+                    "resp_1",
+                ),
+                FakeStatusError(404, "previous_response_id not found"),
+                FakeResponse([], "我们从头再讲一次。", "resp_3"),
+            ]
+        )
+        ctx = AgentContext(
+            user_id=self.user.id,
+            run_id="run-replay",
+            course_id="db-101",
+            last_response_id="old-response",
+        )
+        with (
+            patch.object(service, "client", fake),
+            patch.object(service.settings, "openai_tool_history", "previous_response"),
+        ):
+            reply = await service.run_agent_once("隔离级别？", ctx, max_turns=3)
+
+        self.assertEqual(reply, "我们从头再讲一次。")
+        replay_payload = fake.responses.calls[2]
+        self.assertIsNone(replay_payload["previous_response_id"])
+        items = replay_payload["input"]
+        self.assertEqual(items[0], {"role": "user", "content": "隔离级别？"})
+        self.assertEqual(items[-2]["type"], "function_call")
+        self.assertEqual(items[-2]["call_id"], "call_replay")
         self.assertEqual(items[-1]["type"], "function_call_output")
 
     async def test_tool_failure_does_not_break_run(self) -> None:

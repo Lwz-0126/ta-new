@@ -3,9 +3,10 @@
 约定：
 - 成功一律 200，响应体是接口声明的返回模型；
 - 业务层只需在各自模块继承 ServiceError 声明 code（及可选默认文案），不碰 HTTP；
-- 业务错误默认映射到 400，只有 Unauthorized（及其子类）映射到 401；
+- 业务错误默认映射到 400，子类可用 status_code 声明 4xx/5xx（如限流 429、模型错误 502）；
+- Unauthorized（及其子类）固定映射为 401；
 - 404（路径不存在）与 500（未预期异常）由框架层统一兜底；
-- 全项目只出现 200 / 400 / 401 / 404 / 500 五个状态码，映射规则只在本文件维护。
+- 状态码映射规则只在本文件维护，业务模块不直接构造 HTTP 响应。
 
 失败响应体固定为 {"code": ..., "detail": ...}。
 
@@ -35,6 +36,7 @@ class ServiceError(Exception):
 
     code: ClassVar[str]
     default_detail: ClassVar[str] = ""
+    status_code: ClassVar[int] = status.HTTP_400_BAD_REQUEST
     _registry: ClassVar[dict[str, type[ServiceError]]] = {}
 
     def __init_subclass__(cls, **kwargs: object) -> None:
@@ -64,6 +66,7 @@ class Unauthorized(ServiceError):
 
     code = "UNAUTHORIZED"
     default_detail = "未登录或 token 无效"
+    status_code = status.HTTP_401_UNAUTHORIZED
 
 
 def _json(status_code: int, code: str, detail: str) -> JSONResponse:
@@ -82,14 +85,9 @@ def _json(status_code: int, code: str, detail: str) -> JSONResponse:
 
 # 处理器签名必须是 (Request, Exception)，类型收窄只能在函数内部做。
 async def service_error_handler(request: Request, exc: Exception) -> JSONResponse:
-    """业务错误 -> HTTP 响应（Unauthorized 映射为 401，其余统一 400）。"""
+    """业务错误 -> HTTP 响应：状态码由异常子类的 status_code 决定。"""
     err = cast(ServiceError, exc)
-    status_code = (
-        status.HTTP_401_UNAUTHORIZED
-        if isinstance(err, Unauthorized)
-        else status.HTTP_400_BAD_REQUEST
-    )
-    return _json(status_code, err.code, err.detail)
+    return _json(err.status_code, err.code, err.detail)
 
 
 async def validation_error_handler(request: Request, exc: Exception) -> JSONResponse:

@@ -9,15 +9,17 @@
 """
 
 import asyncio
+import hashlib
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
 from openai import OpenAIError
-from sqlmodel import Session, select
+from sqlmodel import Session, delete, select
 
 from core.config import settings
 from core.errors import ServiceError
@@ -35,6 +37,7 @@ from modules.agent.schemas import (
     ChatMessage,
     MessageReply,
     RunSummary,
+    SessionInfo,
     ToolRun,
 )
 from modules.agent.tools import TOOL_SCHEMAS, ToolResult, execute_tool
@@ -55,11 +58,25 @@ class AgentTurnLimitError(ServiceError):
 class AgentModelError(ServiceError):
     code = "AGENT_MODEL_ERROR"
     default_detail = "模型请求未正常完成"
+    status_code = 502
+
+
+class AgentModelTimeoutError(ServiceError):
+    code = "AGENT_MODEL_TIMEOUT"
+    default_detail = "模型请求超时，请稍后重试"
+    status_code = 504
+
+
+class AgentRateLimitedError(ServiceError):
+    code = "AGENT_RATE_LIMITED"
+    default_detail = "模型请求过于频繁，请稍后再试"
+    status_code = 429
 
 
 class AgentSessionNotFound(ServiceError):
     code = "AGENT_SESSION_NOT_FOUND"
     default_detail = "会话不存在"
+    status_code = 404
 
 
 class AgentEmptyMessage(ServiceError):
@@ -72,6 +89,43 @@ class AgentInternalError(ServiceError):
 
     code = "AGENT_INTERNAL_ERROR"
     default_detail = "服务器内部错误"
+    status_code = 500
+
+
+def _redact(text: str) -> str:
+    """脱敏供应商错误里的密钥/token，避免原样写进响应与前端。"""
+    text = re.sub(r"sk-[A-Za-z0-9_-]{8,}", "sk-***", text)
+    return re.sub(r"(?i)(api[_-]?key|token|secret)=([^&\s]+)", r"\1=***", text)
+
+
+def _model_detail(exc: OpenAIError, fallback: str) -> str:
+    """生成面向用户的错误说明：带供应商原始原因（脱敏、截断），不再只给一句空话。
+
+    这样即使将来供应商换了报错、或出现新的兼容问题，前端和管理员也能直接看到根因，
+    而不是每次都显示同一句「模型请求未正常完成」却无从排查。
+    """
+    raw = _redact(str(exc).strip())
+    if not raw:
+        return fallback
+    # 供应商错误可能很长（含 request_id、文档链接），截断到一行可读长度。
+    if len(raw) > 300:
+        raw = raw[:300] + "…"
+    return f"{fallback}（{raw}）"
+
+
+def _model_error_for(exc: OpenAIError) -> ServiceError:
+    """把供应商错误分类成带正确 HTTP 语义、且带真实原因的业务错误。"""
+    status_code = getattr(exc, "status_code", None)
+    message = str(exc).lower()
+    if status_code == 429 or "rate limit" in message:
+        return AgentRateLimitedError(
+            _model_detail(exc, AgentRateLimitedError.default_detail)
+        )
+    if status_code in (408, 504) or "timeout" in message or "timed out" in message:
+        return AgentModelTimeoutError(
+            _model_detail(exc, AgentModelTimeoutError.default_detail)
+        )
+    return AgentModelError(_model_detail(exc, AgentModelError.default_detail))
 
 
 # ── 运行用量与并发锁 ──────────────────────────────────────────────────
@@ -110,11 +164,33 @@ class RunStats:
 
 # 同一会话的请求串行执行，避免两条消息同时改写 last_response_id 与消息顺序。
 # 这是进程内锁，开发期单 worker 足够；多 worker 部署时需要换成数据库锁或 Redis。
-_session_locks: dict[str, asyncio.Lock] = {}
+@dataclass
+class _SessionLockEntry:
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    last_used: float = field(default_factory=time.monotonic)
+
+
+_session_locks: dict[str, _SessionLockEntry] = {}
+_LOCK_TTL_SECONDS = 3_600
+_LOCK_MAX_ENTRIES = 1_024
 
 
 def _lock_for(session_id: str) -> asyncio.Lock:
-    return _session_locks.setdefault(session_id, asyncio.Lock())
+    now = time.monotonic()
+    if len(_session_locks) > _LOCK_MAX_ENTRIES:
+        expired = [
+            key
+            for key, entry in _session_locks.items()
+            if now - entry.last_used > _LOCK_TTL_SECONDS
+        ]
+        for key in expired:
+            _session_locks.pop(key, None)
+    entry = _session_locks.get(session_id)
+    if entry is None:
+        entry = _SessionLockEntry()
+        _session_locks[session_id] = entry
+    entry.last_used = now
+    return entry.lock
 
 
 # ── 会话与消息 ────────────────────────────────────────────────────────
@@ -147,14 +223,64 @@ def ensure_session(db: Session, session_id: str, user_id: int) -> None:
     _get_session(db, session_id, user_id)
 
 
-def list_messages(db: Session, session_id: str, user_id: int) -> list[ChatMessage]:
-    _get_session(db, session_id, user_id)
+def _to_session_info(row: AgentSession) -> SessionInfo:
+    return SessionInfo(
+        id=row.id,
+        title=row.title,
+        course_id=row.course_id,
+        created_at=row.created_at.isoformat() if row.created_at else "",
+        updated_at=row.updated_at.isoformat() if row.updated_at else "",
+    )
+
+
+def list_sessions(db: Session, user_id: int) -> list[SessionInfo]:
     rows = db.exec(
-        select(AgentMessage)
-        .where(AgentMessage.session_id == session_id)
-        .order_by(AgentMessage.seq)
+        select(AgentSession)
+        .where(AgentSession.user_id == user_id)
+        .order_by(AgentSession.updated_at.desc())
     ).all()
-    return [_to_chat_message(row) for row in rows]
+    return [_to_session_info(row) for row in rows]
+
+
+def rename_session(db: Session, session_id: str, user_id: int, title: str) -> SessionInfo:
+    row = _get_session(db, session_id, user_id)
+    row.title = title.strip()
+    row.updated_at = utcnow()
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return _to_session_info(row)
+
+
+def delete_session(db: Session, session_id: str, user_id: int) -> None:
+    row = _get_session(db, session_id, user_id)
+    db.exec(delete(AgentMessage).where(AgentMessage.session_id == session_id))
+    db.exec(delete(AgentRun).where(AgentRun.session_id == session_id))
+    db.delete(row)
+    db.commit()
+
+
+def list_messages(
+    db: Session,
+    session_id: str,
+    user_id: int,
+    *,
+    limit: int = 200,
+    offset: int = 0,
+) -> list[ChatMessage]:
+    """按 seq 倒序取最近 limit 条再反转，保证返回顺序仍是时间正序。"""
+    _get_session(db, session_id, user_id)
+    rows = (
+        db.exec(
+            select(AgentMessage)
+            .where(AgentMessage.session_id == session_id)
+            .order_by(AgentMessage.seq.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+        .all()
+    )
+    return [_to_chat_message(row) for row in reversed(rows)]
 
 
 def list_runs(db: Session, session_id: str, user_id: int) -> list[RunSummary]:
@@ -222,12 +348,15 @@ def _append_message(
 
 
 def _start_run(db: Session, ctx: AgentContext) -> AgentRun:
+    prompt_text = build_teacher_prompt(ctx)
     run = AgentRun(
         id=ctx.run_id,
         session_id=ctx.session_id,
         user_id=ctx.user_id,
         status=RunStatus.RUNNING,
         prompt_version=PROMPT_VERSION,
+        prompt_text=prompt_text,
+        prompt_hash=hashlib.sha256(prompt_text.encode("utf-8")).hexdigest(),
         model=settings.openai_model,
     )
     db.add(run)
@@ -268,6 +397,7 @@ def _tool_record(result: ToolResult) -> dict:
         "ok": result.ok,
         "duration_ms": result.duration_ms,
         "error": result.error,
+        "truncated": result.truncated,
     }
 
 
@@ -283,6 +413,7 @@ def _tool_runs(tools_used: list[dict]) -> list[ToolRun]:
                 ok=bool(item.get("ok")),
                 duration_ms=int(item.get("duration_ms") or 0),
                 error=item.get("error"),
+                truncated=bool(item.get("truncated", False)),
             )
         )
     return runs
@@ -300,6 +431,8 @@ def _run_summary(
     return RunSummary(
         id=run.id,
         status=str(status),
+        prompt_version=run.prompt_version,
+        prompt_hash=run.prompt_hash,
         model=run.model,
         model_calls=stats.model_calls,
         tools=_tool_runs(stats.tools_used),
@@ -321,6 +454,8 @@ def _row_to_summary(row: AgentRun) -> RunSummary:
     return RunSummary(
         id=row.id,
         status=row.status,
+        prompt_version=row.prompt_version,
+        prompt_hash=row.prompt_hash,
         model=row.model,
         model_calls=row.model_calls,
         tools=_tool_runs(tools),
@@ -375,7 +510,8 @@ async def send_message(
 
         try:
             _append_message(db, state, "user", text)
-            reply_text = await run_agent_once(text, ctx, stats=stats)
+            async with asyncio.timeout(settings.agent_run_timeout_seconds):
+                reply_text = await run_agent_once(text, ctx, stats=stats)
             reply_row = _append_message(
                 db, state, "assistant", reply_text, run_id=ctx.run_id
             )
@@ -387,6 +523,9 @@ async def send_message(
             return MessageReply(
                 message=_to_chat_message(reply_row), teaching_action=None
             )
+        except TimeoutError as exc:
+            status, error_code = RunStatus.FAILED, AgentModelTimeoutError.code
+            raise AgentModelTimeoutError() from exc
         except AgentTurnLimitError as exc:
             status, error_code = RunStatus.TURN_LIMIT, exc.code
             raise
@@ -395,7 +534,9 @@ async def send_message(
             raise
         except Exception as exc:
             status, error_code = RunStatus.FAILED, AgentModelError.code
-            raise AgentModelError() from exc
+            raise AgentModelError(
+                f"服务内部错误（{type(exc).__name__}）"
+            ) from exc
         finally:
             _finish_run(
                 db,
@@ -472,6 +613,9 @@ async def stream_message(
             if not completed:
                 status, error_code = RunStatus.CANCELLED, "CLIENT_DISCONNECT"
             raise
+        except TimeoutError as exc:
+            status, error_code = RunStatus.FAILED, AgentModelTimeoutError.code
+            raise AgentModelTimeoutError() from exc
         except AgentTurnLimitError as exc:
             status, error_code = RunStatus.TURN_LIMIT, exc.code
             raise
@@ -480,7 +624,9 @@ async def stream_message(
             raise
         except Exception as exc:
             status, error_code = RunStatus.FAILED, AgentModelError.code
-            raise AgentModelError() from exc
+            raise AgentModelError(
+                f"服务内部错误（{type(exc).__name__}）"
+            ) from exc
         finally:
             _finish_run(
                 db,
@@ -517,6 +663,25 @@ def _function_call_item(call) -> dict:
     }
 
 
+def _reasoning_items(output_items) -> list[dict]:
+    """把本轮响应里的 reasoning 项原样转成可回传的输入项。
+
+    thinking 模型（DeepSeek、OpenAI o 系列等）在 store=false 时，要求把上一轮生成的
+    reasoning 连同 function_call / function_call_output 一起放回 input；否则下一轮会
+    被供应商以 400 拒绝（DeepSeek 原文：The reasoning_text in the thinking mode must
+    be passed back to the API.）。full 模式每轮自管上下文，必须在这里补齐。
+    """
+    result: list[dict] = []
+    for item in output_items or []:
+        if getattr(item, "type", None) != "reasoning":
+            continue
+        if hasattr(item, "model_dump"):
+            result.append(item.model_dump())
+        elif isinstance(item, dict):
+            result.append(dict(item))
+    return result
+
+
 def _should_replay(exc: OpenAIError) -> bool:
     """判断是否属于「上一轮 response_id 已失效」，可以退回历史消息重放。"""
     status_code = getattr(exc, "status_code", None)
@@ -531,13 +696,12 @@ def _should_replay(exc: OpenAIError) -> bool:
 async def _create_response(
     *,
     ctx: AgentContext,
-    user_text: str,
-    turn: int,
     pending_input: str | list[dict],
+    replay_input: list[dict],
     previous_response_id: str | None,
     stream: bool,
 ):
-    """统一封装模型调用：previous_response_id 失效时，首轮用历史消息重放一次。"""
+    """统一封装模型调用：任意轮次的 response_id 失效都能用完整上下文重放一次。"""
     full_history = _full_history_mode()
     payload = {
         "model": settings.openai_model,
@@ -553,10 +717,12 @@ async def _create_response(
     try:
         return await client.responses.create(**payload)
     except OpenAIError as exc:
-        if turn == 0 and previous_response_id and _should_replay(exc):
-            logger.warning("上一轮 response_id 已失效，改用历史消息重放：%s", exc)
+        # full 模式下压根没有传 previous_response_id，不能误触发回退；
+        # 判断依据必须是本次请求实际发出的值，而不是局部变量。
+        if payload["previous_response_id"] and _should_replay(exc):
+            logger.warning("上一轮 response_id 已失效，改用完整上下文重放：%s", exc)
             payload["previous_response_id"] = None
-            payload["input"] = _replay_input(ctx, user_text)
+            payload["input"] = replay_input
             return await client.responses.create(**payload)
         raise
 
@@ -576,21 +742,23 @@ async def run_agent_once(
     pending_input: str | list[dict] = (
         _replay_input(ctx, user_text) if full_history else user_text
     )
+    # 默认模式下只发 function_call_output，靠 previous_response_id 关联上下文；
+    # 这里额外维护一份完整上下文，供任意轮次 response_id 失效时重放。
+    base_replay = _replay_input(ctx, user_text)
     response_id: str | None = None if full_history else ctx.last_response_id
 
-    for turn in range(max_turns):
+    for _turn in range(max_turns):
         try:
             resp = await _create_response(
                 ctx=ctx,
-                user_text=user_text,
-                turn=turn,
                 pending_input=pending_input,
+                replay_input=base_replay,
                 previous_response_id=response_id,
                 stream=False,
             )
         except OpenAIError as exc:
             logger.warning("模型调用失败：%s", exc)
-            raise AgentModelError() from exc
+            raise _model_error_for(exc) from exc
 
         stats.model_calls += 1
         response_id = resp.id
@@ -604,19 +772,34 @@ async def run_agent_once(
             ctx.last_response_id = None if full_history else response_id
             return reply_text
 
-        next_input: list[dict] = list(pending_input) if full_history else []
+        # 执行工具，先分别收集 function_call 与 function_call_output。
+        call_items: list[dict] = []
+        output_items: list[dict] = []
         for call in calls:
             result = await execute_tool(call.name, call.arguments, ctx)
             stats.tools_used.append(_tool_record(result))
-            if full_history:
-                next_input.append(_function_call_item(call))
-            next_input.append(
+            call_items.append(_function_call_item(call))
+            output_items.append(
                 {
                     "type": "function_call_output",
                     "call_id": call.call_id,
                     "output": result.content,
                 }
             )
+
+        if full_history:
+            # thinking 模型要求 reasoning_text 与本轮 function_call 成对回传。
+            # 一轮可能返回多个 function_call，但只有一个 reasoning 项；必须按
+            # reasoning -> 所有 fc -> 所有 out 的顺序排列，逐对交错会被 400 拒绝。
+            next_input = list(pending_input)
+            next_input.extend(_reasoning_items(resp.output))
+            next_input.extend(call_items)
+            next_input.extend(output_items)
+        else:
+            next_input = []
+            for call_item, output_item in zip(call_items, output_items):
+                base_replay.extend([call_item, output_item])
+            next_input.extend(output_items)
         pending_input = next_input
 
     raise AgentTurnLimitError()
@@ -641,47 +824,60 @@ async def run_agent_stream(
     pending_input: str | list[dict] = (
         _replay_input(ctx, user_text) if full_history else user_text
     )
+    base_replay = _replay_input(ctx, user_text)
     response_id: str | None = None if full_history else ctx.last_response_id
     produced_text = False
 
-    for turn in range(max_turns):
+    for _turn in range(max_turns):
         try:
             stream = await _create_response(
                 ctx=ctx,
-                user_text=user_text,
-                turn=turn,
                 pending_input=pending_input,
+                replay_input=base_replay,
                 previous_response_id=response_id,
                 stream=True,
             )
         except OpenAIError as exc:
             logger.warning("模型调用失败：%s", exc)
-            raise AgentModelError() from exc
+            raise _model_error_for(exc) from exc
 
         stats.model_calls += 1
 
         pending_calls = []
+        reasoning: list[dict] = []
         try:
             async for ev in stream:
                 if ev.type == "response.output_text.delta":
                     if ev.delta:
                         produced_text = True
                         yield {"event": "message.delta", "data": {"text": ev.delta}}
-                elif (
-                    ev.type == "response.output_item.done"
-                    and ev.item.type == "function_call"
-                ):
-                    pending_calls.append(ev.item)
+                elif ev.type == "response.output_item.done":
+                    if ev.item.type == "function_call":
+                        pending_calls.append(ev.item)
+                    elif ev.item.type == "reasoning":
+                        reasoning.extend(_reasoning_items([ev.item]))
                 elif ev.type == "response.completed":
                     response_id = ev.response.id
                     # full 模式下不依赖模型侧响应指针，避免下一轮误用失效 id。
                     ctx.last_response_id = None if full_history else response_id
                     stats.usage.add(ev.response.usage)
                 elif ev.type in ("response.failed", "response.incomplete", "error"):
-                    raise AgentModelError()
+                    # 上游显式失败事件：尽量带出错误原因，便于定位。
+                    reason = ""
+                    resp = getattr(ev, "response", None)
+                    error = getattr(resp, "error", None) if resp else getattr(ev, "error", None)
+                    if error is not None:
+                        reason = str(
+                            getattr(error, "message", None)
+                            or getattr(error, "code", None)
+                            or error
+                        )
+                    raise AgentModelError(
+                        _redact(reason) if reason else "模型未正常完成响应"
+                    )
         except OpenAIError as exc:
             logger.warning("流式模型调用失败：%s", exc)
-            raise AgentModelError() from exc
+            raise _model_error_for(exc) from exc
 
         if not pending_calls:
             if not produced_text:
@@ -689,7 +885,8 @@ async def run_agent_stream(
             yield {"event": "run.completed", "data": {"run_id": ctx.run_id}}
             return
 
-        next_input: list[dict] = list(pending_input) if full_history else []
+        call_items: list[dict] = []
+        output_items: list[dict] = []
         for call in pending_calls:
             yield {"event": "tool.started", "data": {"tool": call.name}}
             result = await execute_tool(call.name, call.arguments, ctx)
@@ -702,15 +899,26 @@ async def run_agent_stream(
                     "duration_ms": result.duration_ms,
                 },
             }
-            if full_history:
-                next_input.append(_function_call_item(call))
-            next_input.append(
+            call_items.append(_function_call_item(call))
+            output_items.append(
                 {
                     "type": "function_call_output",
                     "call_id": call.call_id,
                     "output": result.content,
                 }
             )
+
+        if full_history:
+            # reasoning -> 所有 fc -> 所有 out，逐对交错会被 thinking 模型 400 拒绝。
+            next_input = list(pending_input)
+            next_input.extend(reasoning)
+            next_input.extend(call_items)
+            next_input.extend(output_items)
+        else:
+            next_input = []
+            for call_item, output_item in zip(call_items, output_items):
+                base_replay.extend([call_item, output_item])
+            next_input.extend(output_items)
         pending_input = next_input
 
     raise AgentTurnLimitError()

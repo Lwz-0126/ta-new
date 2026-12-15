@@ -78,7 +78,7 @@ function onSpeak(message: ChatMessageType): void {
 async function onCourseChange(event: Event): Promise<void> {
   const courseId = (event.target as HTMLSelectElement).value;
   await courses.loadCourse(courseId);
-  chat.setContext(courseId, courses.currentUnitId ?? chat.unitId);
+  await chat.switchContext(courseId, courses.currentUnitId ?? null);
 }
 
 async function onUnitChange(event: Event): Promise<void> {

@@ -124,4 +124,36 @@ describe("stores", () => {
     expect(session.isAuthenticated).toBe(true);
     expect(session.isAdmin).toBe(true);
   });
+
+  it("retries chat initialization after a failed first attempt", async () => {
+    const agentApi = await import("@/api/agent.ts");
+    const chat = useChatStore();
+    const spy = vi
+      .spyOn(agentApi, "createSession")
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ id: "retry-session" });
+
+    await chat.init("dsa", null);
+    expect(chat.sessionId).toBeNull();
+    expect(chat.error).toContain("offline");
+
+    await chat.init("dsa", null);
+    expect(chat.sessionId).toBe("retry-session");
+    expect(chat.messages.length).toBeGreaterThan(0);
+    spy.mockRestore();
+  });
+
+  it("creates a new chat session when the course changes", async () => {
+    const chat = useChatStore();
+    await chat.init("dsa", null);
+    const firstSessionId = chat.sessionId;
+    expect(firstSessionId).not.toBeNull();
+    expect(chat.courseId).toBe("dsa");
+
+    await chat.switchContext("prob", null);
+
+    expect(chat.courseId).toBe("prob");
+    expect(chat.sessionId).not.toBe(firstSessionId);
+    expect(chat.messages.length).toBeGreaterThan(0);
+  });
 });

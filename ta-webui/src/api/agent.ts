@@ -5,6 +5,7 @@ import type {
   PromptInfo,
   RunSummary,
   Session,
+  SessionInfo,
   ToolInfo,
   TutorContext,
 } from "@/types/index.ts";
@@ -22,16 +23,56 @@ export async function createSession(courseId?: string | null): Promise<Session> 
   });
 }
 
+export async function listSessions(): Promise<SessionInfo[]> {
+  if (demoMode && !agentBackendMode) {
+    return [];
+  }
+
+  return request<SessionInfo[]>("/agent/sessions");
+}
+
+export async function renameSession(
+  sessionId: string,
+  title: string,
+): Promise<SessionInfo> {
+  if (demoMode && !agentBackendMode) {
+    return {
+      id: sessionId,
+      title,
+      course_id: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+  }
+
+  return request<SessionInfo>(`/agent/sessions/${sessionId}`, {
+    method: "PATCH",
+    body: { title },
+  });
+}
+
+export async function deleteSession(sessionId: string): Promise<void> {
+  if (demoMode && !agentBackendMode) {
+    return;
+  }
+
+  await request(`/agent/sessions/${sessionId}`, { method: "DELETE" });
+}
+
 export async function listMessages(
   sessionId: string,
   context: TutorContext = { courseId: null, unitId: null },
+  limit = 200,
+  offset = 0,
 ): Promise<ChatMessage[]> {
   if (demoMode && !agentBackendMode) {
     const { listDemoMessages } = await import("@/demo/tutor.ts");
-    return listDemoMessages(sessionId, context);
+    return listDemoMessages(sessionId, context).slice(offset, offset + limit);
   }
 
-  return request<ChatMessage[]>(`/agent/sessions/${sessionId}/messages`);
+  return request<ChatMessage[]>(
+    `/agent/sessions/${sessionId}/messages?limit=${limit}&offset=${offset}`,
+  );
 }
 
 export interface StreamHandlers {
@@ -43,6 +84,10 @@ export interface StreamHandlers {
 
 function asString(value: unknown): string {
   return typeof value === "string" ? value : "";
+}
+
+function asStatus(value: unknown): number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : 500;
 }
 
 export async function streamMessage(
@@ -73,7 +118,12 @@ export async function streamMessage(
     } else if (ev.event === "run.completed") {
       handlers.onCompleted?.(data as unknown as RunSummary);
     } else if (ev.event === "error") {
-      throw new ApiError(0, asString(data.detail) || "模型请求未正常完成");
+      throw new ApiError(
+        asStatus(data.status),
+        asString(data.detail) || "模型请求未正常完成",
+        [],
+        asString(data.code) || undefined,
+      );
     }
   }
 }

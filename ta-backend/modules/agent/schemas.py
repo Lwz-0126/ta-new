@@ -19,6 +19,20 @@ class Session(BaseModel):
     id: str
 
 
+class SessionInfo(BaseModel):
+    """会话列表项：标题来自首条用户消息，可用于重命名与切换。"""
+
+    id: str
+    title: str
+    course_id: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class SessionPatch(BaseModel):
+    title: str = Field(min_length=1, max_length=64)
+
+
 class ChatMessage(BaseModel):
     """会话里的一条消息，与前端 types/index.ts 的 ChatMessage 对齐。"""
 
@@ -50,6 +64,7 @@ class ToolRun(BaseModel):
     ok: bool
     duration_ms: int
     error: str | None = None
+    truncated: bool = False
 
 
 class RunSummary(BaseModel):
@@ -57,6 +72,8 @@ class RunSummary(BaseModel):
 
     id: str
     status: str
+    prompt_version: str
+    prompt_hash: str
     model: str
     model_calls: int
     tools: list[ToolRun]

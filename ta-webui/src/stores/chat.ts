@@ -1,9 +1,22 @@
 import { computed, ref } from "vue";
 import { defineStore } from "pinia";
 
-import { createSession, listMessages, listRuns, streamMessage } from "@/api/agent.ts";
+import {
+  createSession,
+  deleteSession,
+  listMessages,
+  listRuns,
+  listSessions,
+  renameSession,
+  streamMessage,
+} from "@/api/agent.ts";
 import { agentBackendMode } from "@/config.ts";
-import { ApiError, type ChatMessage, type RunSummary } from "@/types/index.ts";
+import {
+  ApiError,
+  type ChatMessage,
+  type RunSummary,
+  type SessionInfo,
+} from "@/types/index.ts";
 import { errorMessage } from "@/utils/errors.ts";
 
 const VOICE_KEY = "ta.voice";
@@ -28,6 +41,7 @@ function saveSessionId(id: string | null): void {
 
 export const useChatStore = defineStore("chat", () => {
   const messages = ref<ChatMessage[]>([]);
+  const sessions = ref<SessionInfo[]>([]);
   const sessionId = ref<string | null>(loadSessionId());
   const sending = ref(false);
   const initialized = ref(false);
@@ -60,6 +74,29 @@ export const useChatStore = defineStore("chat", () => {
       // 运行统计可选，加载失败不影响消息展示。
     }
     attachRuns();
+  }
+
+  async function loadSessions(): Promise<void> {
+    sessions.value = await listSessions();
+  }
+
+  async function renameCurrentSession(title: string): Promise<void> {
+    if (sessionId.value === null) {
+      return;
+    }
+    const updated = await renameSession(sessionId.value, title);
+    const index = sessions.value.findIndex((item) => item.id === updated.id);
+    if (index >= 0) {
+      sessions.value[index] = updated;
+    }
+  }
+
+  async function deleteById(id: string): Promise<void> {
+    await deleteSession(id);
+    sessions.value = sessions.value.filter((item) => item.id !== id);
+    if (sessionId.value === id) {
+      clear();
+    }
   }
 
   async function init(nextCourseId: string | null, nextUnitId: string | null): Promise<void> {
@@ -100,12 +137,26 @@ export const useChatStore = defineStore("chat", () => {
       await loadRuns(created.id);
     } catch (cause) {
       error.value = errorMessage(cause);
+      // 初始化失败不能把 store 锁死在 initialized=true，否则网络恢复后也无法重试。
+      initialized.value = false;
     }
   }
 
   function setContext(nextCourseId: string | null, nextUnitId: string | null): void {
     courseId.value = nextCourseId;
     unitId.value = nextUnitId;
+  }
+
+  async function switchContext(
+    nextCourseId: string | null,
+    nextUnitId: string | null,
+  ): Promise<void> {
+    // 后端会话在创建时绑定 course_id，换课后必须新建会话，否则提示词仍按旧课程运行。
+    const courseChanged = nextCourseId !== courseId.value;
+    setContext(nextCourseId, nextUnitId);
+    if (courseChanged) {
+      await reset();
+    }
   }
 
   function setVoiceEnabled(enabled: boolean): void {
@@ -232,6 +283,7 @@ export const useChatStore = defineStore("chat", () => {
   function clear(): void {
     streamController?.abort();
     messages.value = [];
+    sessions.value = [];
     sessionId.value = null;
     saveSessionId(null);
     sending.value = false;
@@ -244,6 +296,7 @@ export const useChatStore = defineStore("chat", () => {
 
   return {
     messages,
+    sessions,
     sessionId,
     sending,
     error,
@@ -252,8 +305,12 @@ export const useChatStore = defineStore("chat", () => {
     voiceEnabled,
     toolStatus,
     lastAssistantMessage,
+    loadSessions,
+    renameCurrentSession,
+    deleteById,
     init,
     setContext,
+    switchContext,
     setVoiceEnabled,
     send,
     reset,
