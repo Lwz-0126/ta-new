@@ -57,6 +57,8 @@ class AgentMessage(SQLModel, table=True):
     seq: int | None = Field(default=None, primary_key=True)
     id: str = Field(index=True, unique=True)
     session_id: str = Field(foreign_key="agent_session.id", index=True)
+    # 助教消息关联的 run；用于把运行统计（模型调用、工具、耗时）回挂到消息上。
+    run_id: str | None = Field(default=None, index=True)
     role: str = Field(index=True)
     content: str
     created_at: datetime = Field(default_factory=utcnow)
@@ -73,6 +75,7 @@ class AgentRun(SQLModel, table=True):
     status: str = Field(default=RunStatus.RUNNING)
     prompt_version: str = ""
     model: str = ""
+    model_calls: int = 0
     tools_json: str = "[]"
     input_tokens: int = 0
     output_tokens: int = 0

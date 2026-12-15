@@ -30,6 +30,30 @@ def init_db() -> None:
     from modules.auth import models as auth_models  # noqa: F401
 
     SQLModel.metadata.create_all(enging)
+    _migrate_agent_columns()
+
+
+def _migrate_agent_columns() -> None:
+    """轻量迁移：给已存在的 agent 表补齐新增列，保证旧库升级后新字段可用。
+
+    create_all 不改已有表结构，正式引入 Alembic 前用幂等的 ALTER TABLE 补列。
+    """
+    from sqlalchemy import inspect, text
+
+    inspector = inspect(enging)
+    additions = {
+        "agent_message": {"run_id": "VARCHAR"},
+        "agent_run": {"model_calls": "INTEGER NOT NULL DEFAULT 0"},
+    }
+    for table, columns in additions.items():
+        if table not in inspector.get_table_names():
+            continue
+        existing = {col["name"] for col in inspector.get_columns(table)}
+        for name, ddl in columns.items():
+            if name in existing:
+                continue
+            with enging.begin() as conn:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
 
 
 def get_session() -> Iterator[Session]:

@@ -22,6 +22,7 @@ from modules.agent.schemas import (
     ChatMessage,
     MessageReply,
     PromptInfo,
+    RunSummary,
     SendMessageRequest,
     Session,
     SessionCreate,
@@ -57,6 +58,14 @@ def list_messages(
 ) -> list[ChatMessage]:
     """返回该会话的消息历史。"""
     return service.list_messages(session, session_id, user.id)
+
+
+@router.get("/sessions/{session_id}/runs", response_model=list[RunSummary])
+def list_runs(
+    session_id: str, session: SessionDep, user: CurrentUser
+) -> list[RunSummary]:
+    """返回该会话的运行统计（模型调用、工具、耗时），供前端回挂到消息上。"""
+    return service.list_runs(session, session_id, user.id)
 
 
 @router.post("/sessions/{session_id}/messages", response_model=MessageReply)

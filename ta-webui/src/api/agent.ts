@@ -3,6 +3,7 @@ import { ApiError } from "@/types/errors.ts";
 import type {
   ChatMessage,
   PromptInfo,
+  RunSummary,
   Session,
   ToolInfo,
   TutorContext,
@@ -37,7 +38,7 @@ export interface StreamHandlers {
   onDelta?: (text: string) => void;
   onToolStarted?: (tool: string) => void;
   onToolCompleted?: (tool: string) => void;
-  onCompleted?: (runId: string) => void;
+  onCompleted?: (run: RunSummary) => void;
 }
 
 function asString(value: unknown): string {
@@ -55,7 +56,6 @@ export async function streamMessage(
     const { sendDemoMessage } = await import("@/demo/tutor.ts");
     const reply = await sendDemoMessage(sessionId, text, context);
     handlers.onDelta?.(reply.message.content);
-    handlers.onCompleted?.("demo");
     return;
   }
 
@@ -71,11 +71,19 @@ export async function streamMessage(
     } else if (ev.event === "tool.completed") {
       handlers.onToolCompleted?.(asString(data.tool));
     } else if (ev.event === "run.completed") {
-      handlers.onCompleted?.(asString(data.run_id));
+      handlers.onCompleted?.(data as unknown as RunSummary);
     } else if (ev.event === "error") {
       throw new ApiError(0, asString(data.detail) || "模型请求未正常完成");
     }
   }
+}
+
+export async function listRuns(sessionId: string): Promise<RunSummary[]> {
+  if (demoMode && !agentBackendMode) {
+    return [];
+  }
+
+  return request<RunSummary[]>(`/agent/sessions/${sessionId}/runs`);
 }
 
 export async function listTools(): Promise<ToolInfo[]> {

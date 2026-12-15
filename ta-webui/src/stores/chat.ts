@@ -1,9 +1,9 @@
 import { computed, ref } from "vue";
 import { defineStore } from "pinia";
 
-import { createSession, listMessages, streamMessage } from "@/api/agent.ts";
+import { createSession, listMessages, listRuns, streamMessage } from "@/api/agent.ts";
 import { agentBackendMode } from "@/config.ts";
-import { ApiError, type ChatMessage } from "@/types/index.ts";
+import { ApiError, type ChatMessage, type RunSummary } from "@/types/index.ts";
 import { errorMessage } from "@/utils/errors.ts";
 
 const VOICE_KEY = "ta.voice";
@@ -36,11 +36,31 @@ export const useChatStore = defineStore("chat", () => {
   const unitId = ref<string | null>(null);
   const voiceEnabled = ref(loadVoiceEnabled());
   const toolStatus = ref<string | null>(null);
+  const runsById = ref(new Map<string, RunSummary>());
   let streamController: AbortController | null = null;
 
   const lastAssistantMessage = computed(() =>
     [...messages.value].reverse().find((message) => message.role === "assistant"),
   );
+
+  function attachRuns(): void {
+    for (const message of messages.value) {
+      if (message.role === "assistant" && message.run_id) {
+        message.run = runsById.value.get(message.run_id) ?? null;
+      }
+    }
+  }
+
+  async function loadRuns(sessionId: string): Promise<void> {
+    runsById.value = new Map();
+    try {
+      const runs = await listRuns(sessionId);
+      runsById.value = new Map(runs.map((run) => [run.id, run]));
+    } catch {
+      // 运行统计可选，加载失败不影响消息展示。
+    }
+    attachRuns();
+  }
 
   async function init(nextCourseId: string | null, nextUnitId: string | null): Promise<void> {
     setContext(nextCourseId, nextUnitId);
@@ -61,6 +81,7 @@ export const useChatStore = defineStore("chat", () => {
       if (stored !== null) {
         try {
           messages.value = await listMessages(stored, context);
+          await loadRuns(stored);
           sessionId.value = stored;
           return;
         } catch (cause) {
@@ -76,6 +97,7 @@ export const useChatStore = defineStore("chat", () => {
       sessionId.value = created.id;
       saveSessionId(agentBackendMode ? created.id : null);
       messages.value = await listMessages(created.id, context);
+      await loadRuns(created.id);
     } catch (cause) {
       error.value = errorMessage(cause);
     }
@@ -151,6 +173,15 @@ export const useChatStore = defineStore("chat", () => {
           },
           onToolCompleted: () => {
             toolStatus.value = null;
+          },
+          onCompleted: (run) => {
+            runsById.value.set(run.id, run);
+            if (assistantId !== null) {
+              const message = findMessage(assistantId);
+              if (message) {
+                message.run = run;
+              }
+            }
           },
         },
         streamController.signal,

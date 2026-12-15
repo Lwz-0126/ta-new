@@ -26,6 +26,8 @@ class ChatMessage(BaseModel):
     role: Literal["user", "assistant"]
     content: str
     created_at: str | None = None
+    # 助教消息关联的运行 id；前端据此把 RunSummary 回挂到消息上展示统计。
+    run_id: str | None = None
 
 
 class SendMessageRequest(BaseModel):
@@ -39,6 +41,31 @@ class MessageReply(BaseModel):
 
     message: ChatMessage
     teaching_action: str | None = None
+
+
+class ToolRun(BaseModel):
+    """一次运行里单个工具调用的留痕。"""
+
+    name: str
+    ok: bool
+    duration_ms: int
+    error: str | None = None
+
+
+class RunSummary(BaseModel):
+    """一次「用户发问 -> 模型循环 -> 回复」的运行统计，供前端在消息下展示。"""
+
+    id: str
+    status: str
+    model: str
+    model_calls: int
+    tools: list[ToolRun]
+    input_tokens: int
+    output_tokens: int
+    total_tokens: int
+    duration_ms: int
+    error_code: str | None = None
+    created_at: str
 
 
 # ── 管理页：工具与提示词元信息 ─────────────────────────────────────────

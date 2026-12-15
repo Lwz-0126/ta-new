@@ -47,6 +47,31 @@ export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   created_at?: string;
+  // 助教消息关联的运行 id；后端据此把 RunSummary 回挂到消息上。
+  run_id?: string | null;
+  // 前端回挂的运行统计（不入库，仅展示）。
+  run?: RunSummary | null;
+}
+
+export interface ToolRun {
+  name: string;
+  ok: boolean;
+  duration_ms: number;
+  error?: string | null;
+}
+
+export interface RunSummary {
+  id: string;
+  status: string;
+  model: string;
+  model_calls: number;
+  tools: ToolRun[];
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  duration_ms: number;
+  error_code?: string | null;
+  created_at: string;
 }
 
 export interface MessageReply {
