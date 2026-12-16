@@ -125,6 +125,8 @@ class AgentContext:
       会退回用 history 重放上下文，所以它不是唯一的事实来源；
     - history：入库的历史消息（已裁剪），仅作为 response_id 失效时的兜底上下文；
     - model：本轮实际使用的模型，来自会话绑定，写入运行审计记录。
+    - instructions：本轮下发给模型的系统提示词，在创建上下文时用真实课程数据算好；
+      运行审计与每轮模型调用共用同一份，保证「记录的就是实际下发的」。
     """
 
     user_id: int
@@ -135,3 +137,4 @@ class AgentContext:
     unit_id: str | None = None
     last_response_id: str | None = None
     history: list[dict[str, str]] = field(default_factory=list)
+    instructions: str = ""

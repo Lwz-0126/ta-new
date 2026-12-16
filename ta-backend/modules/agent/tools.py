@@ -31,6 +31,7 @@ from sqlmodel import Session, select
 
 from core.config import settings
 from core.database import enging
+from modules.agent import course_bridge
 from modules.agent.models import AgentSession
 from modules.agent.schemas import AgentContext, ToolInfo, ToolSideEffect
 
@@ -212,9 +213,9 @@ async def execute_tool(name: str, raw_args: str, ctx: AgentContext) -> ToolResul
     )
 
 
-# ── 第一个只读工具：先用内存示例讲义模拟课件检索（后续迭代替换成查课程库）───
-# 课程 / 资源模块就绪后，只需替换 search_course_materials 的内部实现，工具签名、
-# 超时与权限边界保持不变。
+# ── 课程资料检索：优先查 course/resource 真实库，查不到再回退演示数据 ──
+# 桥接层负责 user/课程隔离与安全 id 转换；demo 课程（非数字 id）查库无意义，
+# 因此自动回退到下面的 DEMO_NOTES，保证纯前端 demo 模式仍可教学。
 DEMO_NOTES: tuple[tuple[str, str, str], ...] = (
     (
         "db-101",
@@ -252,13 +253,34 @@ class SearchArgs(BaseModel):
 
 @register_tool(SearchArgs, side_effect="read", timeout_ms=5_000)
 async def search_course_materials(ctx: AgentContext, args: SearchArgs) -> str:
-    """按关键词检索当前课程讲义与知识点。
+    """按关键词检索当前课程的知识点与已解析资料。
 
     当学生询问具体课程概念、定义、例题，或需要引用教材原文时调用；
     打招呼、学习方法咨询、与课程无关的问题不要调用。
-    检索范围由后端按 ctx.course_id 限定，模型不能跨课程取资料。
+    检索范围由后端按当前用户与课程限定，模型不能跨用户或跨课程取资料。
     """
     keyword = args.keyword.strip().lower()
+
+    # 1) 真实库：知识点正文 + 已解析资料切片（带定位）。demo id 会被桥接层识别并跳过。
+    real_hits: list[str] = []
+    try:
+        with course_bridge.read_session() as session:
+            for title, snippet in course_bridge.search_nodes(
+                session, ctx.user_id, ctx.course_id, keyword
+            ):
+                real_hits.append(f"【知识点·{title}】{snippet}")
+            for title, locator, snippet in course_bridge.search_resources(
+                session, ctx.user_id, keyword
+            ):
+                mark = f"（{locator}）" if locator else ""
+                real_hits.append(f"【资料·{title}{mark}】{snippet}")
+    except Exception:  # noqa: BLE001 - 工具降级：查库失败时回退演示资料，不暴露内部错误
+        logger.warning("检索真实课程库失败，回退演示资料：%s", _redact("db error"))
+
+    if real_hits:
+        return "\n".join(real_hits[:8])
+
+    # 2) 回退：demo 模式（course_id 是 dsa/prob 这类非数字 id）仍用内置讲义。
     notes = [
         (title, content)
         for course_id, title, content in DEMO_NOTES
@@ -276,6 +298,72 @@ async def search_course_materials(ctx: AgentContext, args: SearchArgs) -> str:
             f"当前课程可检索的知识点：{topics}。可以换一个更具体的关键词再试。"
         )
     return "\n".join(f"【{title}】{content}" for title, content in hits)
+
+
+# ── 知识库工具：资料切片检索与学习路径（读真实库，按用户隔离）──────────
+class FindFragmentArgs(BaseModel):
+    keyword: str = Field(
+        min_length=1,
+        max_length=50,
+        description="资料里的关键词，如 事务隔离、时间复杂度",
+    )
+
+
+@register_tool(FindFragmentArgs, side_effect="read", timeout_ms=5_000)
+async def find_material_fragment(ctx: AgentContext, args: FindFragmentArgs) -> str:
+    """按关键词检索已解析资料的原文切片，返回页码或时间轴定位。
+
+    当学生要引用讲义原文、题目出处或「第几页讲了什么」时调用；返回带定位的片段，
+    引用时请说明来自哪份资料的哪个位置。检索范围限定当前用户自己的资料。
+    """
+    try:
+        with course_bridge.read_session() as session:
+            hits = course_bridge.resource_fragments(session, ctx.user_id, args.keyword)
+    except Exception:  # noqa: BLE001 - 工具降级：查库失败返回可读提示
+        logger.warning("检索资料切片失败：%s", _redact("db error"))
+        return "资料暂时不可用，请基于已有知识回答，不要编造页码或出处。"
+
+    if not hits:
+        return (
+            f"没有在已解析资料中找到与「{args.keyword}」相关的片段。"
+            "可以换个关键词，或改用 search_course_materials 查知识点。"
+        )
+    return "\n".join(
+        f"【{title}·{locator or '未标注页码'}】{snippet}"
+        for title, locator, snippet in hits
+    )
+
+
+class LearningPathArgs(BaseModel):
+    unit_id: str = Field(
+        min_length=1,
+        max_length=64,
+        description="知识点 id（数字字符串），如 7；可从课程大纲或当前学习上下文获取",
+    )
+
+
+@register_tool(LearningPathArgs, side_effect="read", timeout_ms=3_000)
+async def get_learning_path(ctx: AgentContext, args: LearningPathArgs) -> str:
+    """查看某知识点的先修与后继，帮助学生规划学习顺序。
+
+    当学生问「学这个之前要先掌握什么」「接下来学什么」「给我排个顺序」时调用。
+    只能查当前用户自己课程里的知识点。
+    """
+    try:
+        with course_bridge.read_session() as session:
+            path = course_bridge.learning_path_text(
+                session, ctx.user_id, ctx.course_id, args.unit_id
+            )
+    except Exception:  # noqa: BLE001 - 工具降级
+        logger.warning("查询学习路径失败：%s", _redact("db error"))
+        path = None
+
+    if path is None:
+        return (
+            "暂时无法查询该知识点的学习路径：请确认它在当前课程里，"
+            "或先通过课程大纲获取知识点的数字 id。"
+        )
+    return path
 
 
 # ── 实用计算工具：纯本地执行，无外部依赖 ──────────────────────────────

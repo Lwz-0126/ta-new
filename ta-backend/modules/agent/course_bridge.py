@@ -1,0 +1,250 @@
+"""Agent 与 course/resource 模块的只读桥接层。
+
+为什么需要这一层：
+- Agent 的会话/上下文里 course_id、unit_id 是**字符串**（前端契约，demo 模式用
+  `dsa`/`array-list` 这类非数字 id，真实课程用 `"12"` 这类纯数字 id）；
+- course/resource 模块的主键是 **int**，且 service 都要求传 db session 并校验 owner。
+- 工具函数只拿到 AgentContext（没有 request 级 session），所以这里统一提供独立
+  session 的上下文管理器，并把 id 安全转换、归属校验收敛到一处。
+
+设计原则：任何一步失败都返回 None / 空结果，由调用方转成“资料暂时不可用”的
+可读文本，绝不把内部异常抛给模型或用户。所有查询都带 owner_id 隔离。
+"""
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+from sqlmodel import Session, select
+
+from core.database import enging
+from modules.course import service as course_service
+from modules.course.models import Course, KnowledgeNode
+from modules.resource.models import Resource
+
+
+def parse_real_id(value: str | None) -> int | None:
+    """把对外字符串 id 转成真实库里的整数主键。
+
+    纯数字字符串（如 "12"）→ int；demo id（"dsa"、"array-list"）或空值 → None。
+    这样 demo 模式不会误查真实库，真实模式也不会因为字符串比较取不到数据。
+    """
+    if value is None:
+        return None
+    text = value.strip()
+    if not text.isdigit():
+        return None
+    try:
+        return int(text)
+    except (ValueError, OverflowError):
+        return None
+
+
+@contextmanager
+def read_session() -> Iterator[Session]:
+    """给工具/提示词用的独立只读 session；用完即关，不参与请求事务。"""
+    with Session(enging) as session:
+        yield session
+
+
+def owned_course(session: Session, course_id: int, user_id: int) -> Course | None:
+    """取当前用户拥有的课程；不属于该用户或不存在时返回 None（不抛异常）。"""
+    course = session.get(Course, course_id)
+    if course is None or course.owner_id != user_id:
+        return None
+    return course
+
+
+def search_nodes(
+    session: Session, user_id: int, course_id: str | None, keyword: str, limit: int = 8
+) -> list[tuple[str, str]]:
+    """在用户自己的课程知识点里按关键词检索，返回 (标题, 正文) 列表。
+
+    - course_id 为真实数字 id 时只查该课程，并校验归属；为 demo id / 空时查用户全部课程；
+    - 检索范围是标题 + 正文 + 摘要，命中后截取关键词附近片段，避免撑爆上下文；
+    - keyword 为空时返回空列表。
+    """
+    keyword = keyword.strip().lower()
+    if not keyword:
+        return []
+
+    real_course = parse_real_id(course_id)
+    if real_course is not None and owned_course(session, real_course, user_id) is None:
+        return []  # 指定了不属于自己的课程：直接拒绝，不跨用户泄漏
+
+    statement = select(KnowledgeNode, Course).join(
+        Course, KnowledgeNode.course_id == Course.id
+    ).where(Course.owner_id == user_id)
+    if real_course is not None:
+        statement = statement.where(KnowledgeNode.course_id == real_course)
+
+    hits: list[tuple[str, str]] = []
+    for node, course in session.exec(statement).all():
+        title = node.title or ""
+        body = node.content_md or ""
+        summary = node.summary or ""
+        haystack = f"{title}\n{summary}\n{body}".lower()
+        if keyword not in haystack:
+            continue
+        snippet = _around(body or summary, keyword)
+        hits.append((f"{course.title} / {title}", snippet))
+        if len(hits) >= limit:
+            break
+    return hits
+
+
+def search_resources(
+    session: Session, user_id: int, keyword: str, limit: int = 5
+) -> list[tuple[str, str, str]]:
+    """在用户自己已解析的资料正文里检索，返回 (标题, 定位, 片段)。
+
+    只查 status=ready 的资料；文件名由用户可控，但只做展示，不参与路径拼接。
+    """
+    keyword = keyword.strip().lower()
+    if not keyword:
+        return []
+
+    statement = select(Resource).where(
+        Resource.owner_id == user_id,
+        Resource.status == "ready",
+    )
+    hits: list[tuple[str, str, str]] = []
+    for resource in session.exec(statement).all():
+        markdown = resource.parsed_markdown or ""
+        if keyword not in markdown.lower():
+            continue
+        locator, snippet = _first_matching_fragment(markdown, keyword)
+        hits.append((resource.title or resource.filename, locator, snippet))
+        if len(hits) >= limit:
+            break
+    return hits
+
+
+def unit_detail_text(
+    session: Session, user_id: int, course_id: str | None, unit_id: str | None
+) -> str | None:
+    """取当前学习单元的正文（含先修/后继），供提示词注入；无数据返回 None。
+
+    内部复用 course.service.unit_detail，确保与课程模块同一套校验与结构。
+    """
+    real_course = parse_real_id(course_id)
+    real_unit = parse_real_id(unit_id)
+    if real_course is None or real_unit is None:
+        return None
+    if owned_course(session, real_course, user_id) is None:
+        return None
+    try:
+        detail = course_service.unit_detail(session, real_course, real_unit, user_id)
+    except Exception:  # noqa: BLE001 - 桥接层降级：任何查询失败都当无资料
+        return None
+    parts = [f"当前学习单元：{detail.title}"]
+    if detail.content_md:
+        parts.append(detail.content_md)
+    if detail.prerequisites:
+        parts.append("先修知识点 id：" + "、".join(detail.prerequisites))
+    if detail.successors:
+        parts.append("后继知识点 id：" + "、".join(detail.successors))
+    return "\n".join(parts)
+
+
+def agent_outline_text(session: Session, user_id: int, course_id: str | None) -> str | None:
+    """取给 Agent 的精简课程大纲，复用 course.service.agent_outline。"""
+    real_course = parse_real_id(course_id)
+    if real_course is None:
+        return None
+    if owned_course(session, real_course, user_id) is None:
+        return None
+    try:
+        return course_service.agent_outline(session, real_course, user_id)
+    except Exception:  # noqa: BLE001 - 桥接层降级：任何查询失败都当无资料
+        return None
+
+
+def learning_path_text(
+    session: Session, user_id: int, course_id: str | None, unit_id: str | None
+) -> str | None:
+    """取某知识点的先修/后继路径（带标题），供模型规划学习顺序。
+
+    复用 course.service.unit_detail 的先修/后继结果，再把 id 解析成标题，
+    让模型能直接说出「先学数组与链表，再学二叉搜索树」而不是一串数字。
+    """
+    real_course = parse_real_id(course_id)
+    real_unit = parse_real_id(unit_id)
+    if real_course is None or real_unit is None:
+        return None
+    if owned_course(session, real_course, user_id) is None:
+        return None
+    try:
+        detail = course_service.unit_detail(session, real_course, real_unit, user_id)
+        titles = {
+            str(node.id): node.title
+            for node in session.exec(
+                select(KnowledgeNode).where(KnowledgeNode.course_id == real_course)
+            ).all()
+            if node.id is not None
+        }
+    except Exception:  # noqa: BLE001 - 桥接层降级
+        return None
+
+    def fmt(ids: list[str]) -> str:
+        return "、".join(titles.get(item, item) for item in ids) or "无"
+
+    return (
+        f"知识点：{detail.title}\n"
+        f"先修：{fmt(detail.prerequisites)}\n"
+        f"后继：{fmt(detail.successors)}"
+    )
+
+
+def resource_fragments(
+    session: Session, user_id: int, keyword: str, limit: int = 8
+) -> list[tuple[str, str, str]]:
+    """按关键词检索已解析资料的切片，返回 (标题, 定位, 片段)。
+
+    与 search_resources 的差别：这里逐 `## ` 切片返回，每个片段带独立定位，
+    便于模型精确引用「第几页 / 哪段时间轴」。
+    """
+    keyword = keyword.strip().lower()
+    if not keyword:
+        return []
+
+    from modules.resource.parsers import fragmentize
+
+    statement = select(Resource).where(
+        Resource.owner_id == user_id,
+        Resource.status == "ready",
+    )
+    results: list[tuple[str, str, str]] = []
+    for resource in session.exec(statement).all():
+        markdown = resource.parsed_markdown or ""
+        if keyword not in markdown.lower():
+            continue
+        for locator, body in fragmentize(markdown):
+            if keyword in body.lower():
+                results.append(
+                    (resource.title or resource.filename, locator, body[:400].strip())
+                )
+                break  # 每份资料只返回最相关的一个切片
+        if len(results) >= limit:
+            break
+    return results
+
+
+# ── 片段截取 ──────────────────────────────────────────────────────────
+def _around(text: str, keyword: str, radius: int = 140) -> str:
+    """截取关键词附近文本，避免把整篇讲义塞进模型上下文。"""
+    index = text.lower().find(keyword)
+    if index < 0:
+        return text[: radius * 2].strip()
+    start = max(0, index - radius)
+    return text[start : start + radius * 2].strip()
+
+
+def _first_matching_fragment(markdown: str, keyword: str) -> tuple[str, str]:
+    """按 `## ` 切分资料，返回第一个命中关键词的 (定位, 片段)。"""
+    from modules.resource.parsers import fragmentize
+
+    locator = ""
+    for frag_locator, body in fragmentize(markdown):
+        if keyword in body.lower():
+            return frag_locator, body[:400].strip()
+    return locator, markdown[:400].strip()

@@ -17,11 +17,13 @@ from pydantic import BaseModel
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine, select
 
-from modules.agent import service, tools
+from modules.agent import course_bridge, service, tools
 from modules.agent.models import AgentMessage, AgentRun, AgentSession
 from modules.agent.schemas import AgentContext
 from modules.agent.tools import RegisteredTool, execute_tool, register_tool
 from modules.auth.models import User
+from modules.course.models import Course, KnowledgeNode
+from modules.resource.models import Resource
 
 
 class FakeUsage:
@@ -140,6 +142,57 @@ class ToolTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(result.ok)
         self.assertIn("隔离级别", result.content)
+
+    async def test_search_reads_real_knowledge_base(self) -> None:
+        """真实库有数据时优先读真实知识点/资料，而不是 DEMO_NOTES。"""
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as db:
+            user = User(username="kb_user", password_hash="x")
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+            course = Course(title="数据库系统", owner_id=user.id)
+            db.add(course)
+            db.commit()
+            db.refresh(course)
+            node = KnowledgeNode(
+                course_id=course.id,
+                title="事务",
+                summary="ACID",
+                content_md="事务满足 ACID 四个特性：原子性、一致性、隔离性、持久性。",
+            )
+            db.add(node)
+            res = Resource(
+                title="讲义PDF", owner_id=user.id, status="ready",
+                parsed_markdown="## 第 12 页\n隔离级别包括读已提交与可重复读。",
+            )
+            db.add(res)
+            db.commit()
+            user_id = user.id
+
+        with patch.object(course_bridge, "enging", engine):
+            hit_node = await execute_tool(
+                "search_course_materials",
+                '{"keyword": "ACID"}',
+                AgentContext(user_id=user_id, run_id="run-kb-node"),
+            )
+            hit_res = await execute_tool(
+                "search_course_materials",
+                '{"keyword": "隔离级别"}',
+                AgentContext(user_id=user_id, run_id="run-kb-res"),
+            )
+        self.assertTrue(hit_node.ok)
+        self.assertIn("数据库系统 / 事务", hit_node.content)
+        self.assertIn("ACID", hit_node.content)
+        self.assertTrue(hit_res.ok)
+        self.assertIn("资料·讲义PDF", hit_res.content)
+        self.assertIn("第 12 页", hit_res.content)
+        engine.dispose()
 
     async def test_search_is_scoped_to_course(self) -> None:
         result = await execute_tool(
@@ -344,6 +397,260 @@ class NewToolTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("未启用", result2.content)
 
 
+class KnowledgeToolTest(unittest.IsolatedAsyncioTestCase):
+    """知识库工具：资料切片带定位、学习路径带标题、用户隔离。"""
+
+    def _seed(self):
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as db:
+            user = User(username="ktool_user", password_hash="x")
+            other = User(username="ktool_other", password_hash="x")
+            db.add(user)
+            db.add(other)
+            db.commit()
+            db.refresh(user)
+            db.refresh(other)
+            course = Course(title="数据结构", owner_id=user.id)
+            db.add(course)
+            db.commit()
+            db.refresh(course)
+            base = KnowledgeNode(course_id=course.id, title="数组与链表", content_md="顺序存储。")
+            db.add(base)
+            db.commit()
+            db.refresh(base)
+            target = KnowledgeNode(
+                course_id=course.id,
+                title="二叉搜索树",
+                content_md="左小右大。",
+                prerequisites=str(base.id),
+            )
+            db.add(target)
+            db.commit()
+            db.refresh(target)
+            res = Resource(
+                title="课件", owner_id=user.id, status="ready",
+                parsed_markdown="## 第 8 页\n二叉搜索树的插入从根开始比较。\n## 第 9 页\n删除节点分三种情况。",
+            )
+            secret = Resource(
+                title="别人的", owner_id=other.id, status="ready",
+                parsed_markdown="## 第 1 页\n二叉搜索树的私密内容。",
+            )
+            db.add(res)
+            db.add(secret)
+            db.commit()
+            ids = (user.id, other.id, course.id, base.id, target.id)
+        return engine, ids
+
+    async def test_find_material_fragment_with_locator(self) -> None:
+        engine, (user_id, _other_id, *_rest) = self._seed()
+        with patch.object(course_bridge, "enging", engine):
+            result = await execute_tool(
+                "find_material_fragment",
+                '{"keyword": "插入"}',
+                AgentContext(user_id=user_id, run_id="kf", course_id="dsa"),
+            )
+        self.assertTrue(result.ok)
+        self.assertIn("第 8 页", result.content)
+        self.assertIn("二叉搜索树的插入", result.content)
+        self.assertNotIn("别人的", result.content)
+        engine.dispose()
+
+    async def test_get_learning_path_with_titles(self) -> None:
+        engine, (user_id, other_id, course_id, _base_id, target_id) = self._seed()
+        with patch.object(course_bridge, "enging", engine):
+            result = await execute_tool(
+                "get_learning_path",
+                f'{{"unit_id": "{target_id}"}}',
+                AgentContext(user_id=user_id, run_id="kp", course_id=str(course_id)),
+            )
+        self.assertTrue(result.ok)
+        self.assertIn("知识点：二叉搜索树", result.content)
+        self.assertIn("先修：数组与链表", result.content)
+
+        # 别人的用户查不到（课程不属于他）
+        with patch.object(course_bridge, "enging", engine):
+            denied = await execute_tool(
+                "get_learning_path",
+                f'{{"unit_id": "{target_id}"}}',
+                AgentContext(user_id=other_id, run_id="kp2", course_id=str(course_id)),
+            )
+        self.assertTrue(denied.ok)
+        self.assertIn("暂时无法查询", denied.content)
+        engine.dispose()
+
+
+class CourseBridgeTest(unittest.TestCase):
+    """Agent↔知识库桥接：id 安全转换与用户/课程隔离。"""
+
+    def test_parse_real_id(self) -> None:
+        self.assertEqual(course_bridge.parse_real_id("12"), 12)
+        self.assertEqual(course_bridge.parse_real_id(" 7 "), 7)
+        self.assertIsNone(course_bridge.parse_real_id("dsa"))
+        self.assertIsNone(course_bridge.parse_real_id("array-list"))
+        self.assertIsNone(course_bridge.parse_real_id(""))
+        self.assertIsNone(course_bridge.parse_real_id(None))
+        self.assertIsNone(course_bridge.parse_real_id("-1"))
+        self.assertIsNone(course_bridge.parse_real_id("1.5"))
+
+    def test_search_nodes_is_user_and_course_scoped(self) -> None:
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as db:
+            alice = User(username="bridge_alice", password_hash="x")
+            bob = User(username="bridge_bob", password_hash="x")
+            db.add(alice)
+            db.add(bob)
+            db.commit()
+            db.refresh(alice)
+            db.refresh(bob)
+
+            c1 = Course(title="数据结构", owner_id=alice.id)
+            c2 = Course(title="算法", owner_id=alice.id)
+            c3 = Course(title="别人的课", owner_id=bob.id)
+            db.add(c1)
+            db.add(c2)
+            db.add(c3)
+            db.commit()
+
+            n1 = KnowledgeNode(
+                course_id=c1.id, title="二叉搜索树", summary="查找",
+                content_md="二叉搜索树的平均查找复杂度是 O(log n)，左子树小于根。",
+            )
+            n2 = KnowledgeNode(
+                course_id=c2.id, title="复杂度分析", summary="渐进记号",
+                content_md="渐进复杂度常用 Big O 表示，二叉搜索树查询是对数级。",
+            )
+            n3 = KnowledgeNode(
+                course_id=c3.id, title="私密知识点", summary="",
+                content_md="二叉搜索树是 bob 的私有内容。",
+            )
+            db.add(n1)
+            db.add(n2)
+            db.add(n3)
+            db.commit()
+
+            # demo id（非数字）→ 查 alice 全部课程，但不碰 bob
+            hits = course_bridge.search_nodes(db, alice.id, "dsa", "二叉搜索树")
+            self.assertEqual(len(hits), 2)
+            self.assertTrue(all("别人的课" not in title for title, _ in hits))
+
+            # 指定真实课程 id → 只查那一门
+            only_c1 = course_bridge.search_nodes(db, alice.id, str(c1.id), "二叉搜索树")
+            self.assertEqual(len(only_c1), 1)
+            self.assertIn("数据结构", only_c1[0][0])
+
+            # 指定不属于自己的课程 → 拒绝，返回空
+            denied = course_bridge.search_nodes(db, alice.id, str(c3.id), "二叉搜索树")
+            self.assertEqual(denied, [])
+
+            # 空关键词 → 空
+            self.assertEqual(course_bridge.search_nodes(db, alice.id, None, "  "), [])
+        engine.dispose()
+
+    def test_prompt_injects_real_outline_and_unit(self) -> None:
+        """提示词在真实课程下注入大纲与单元正文，demo id 下退回裸 id。"""
+        from modules.agent.prompts import build_teacher_prompt
+
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as db:
+            user = User(username="prompt_user", password_hash="x")
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+            course = Course(title="数据结构", owner_id=user.id)
+            db.add(course)
+            db.commit()
+            db.refresh(course)
+            root = KnowledgeNode(
+                course_id=course.id, title="树与二叉树", summary="树的基本概念",
+                content_md="树的高度定义。",
+            )
+            db.add(root)
+            db.commit()
+            db.refresh(root)
+            unit = KnowledgeNode(
+                course_id=course.id, parent_id=root.id, title="二叉搜索树",
+                summary="查找结构", content_md="BST 左小右大，查询 O(log n)。",
+            )
+            db.add(unit)
+            db.commit()
+            user_id = user.id
+            course_sid = str(course.id)
+            unit_sid = str(unit.id)
+
+        from modules.agent.schemas import AgentContext
+        ctx = AgentContext(
+            user_id=user_id, run_id="r", course_id=course_sid, unit_id=unit_sid
+        )
+        with Session(engine) as db:
+            prompt = build_teacher_prompt(ctx, db)
+        self.assertIn("课程：数据结构", prompt)
+        self.assertIn("树与二叉树", prompt)
+        self.assertIn("当前学习单元：二叉搜索树", prompt)
+        self.assertIn("BST 左小右大", prompt)
+
+        demo_ctx = AgentContext(user_id=user_id, run_id="r2", course_id="dsa")
+        with Session(engine) as db:
+            demo_prompt = build_teacher_prompt(demo_ctx, db)
+        self.assertIn("课程标识：dsa", demo_prompt)
+        self.assertNotIn("课程：数据结构", demo_prompt)
+        engine.dispose()
+
+    def test_search_resources_only_ready_and_owned(self) -> None:
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as db:
+            alice = User(username="res_alice", password_hash="x")
+            bob = User(username="res_bob", password_hash="x")
+            db.add(alice)
+            db.add(bob)
+            db.commit()
+            db.refresh(alice)
+            db.refresh(bob)
+
+            ready = Resource(
+                title="讲义", owner_id=alice.id, status="ready",
+                parsed_markdown="## 第 3 页\n事务满足 ACID，隔离级别防止并发异常。",
+            )
+            imported = Resource(
+                title="未解析", owner_id=alice.id, status="imported",
+                parsed_markdown="## 第 1 页\n事务的隐藏内容。",
+            )
+            other = Resource(
+                title="别人的", owner_id=bob.id, status="ready",
+                parsed_markdown="## 第 1 页\n事务是 bob 的资料。",
+            )
+            db.add(ready)
+            db.add(imported)
+            db.add(other)
+            db.commit()
+
+            hits = course_bridge.search_resources(db, alice.id, "隔离级别")
+            self.assertEqual(len(hits), 1)
+            self.assertEqual(hits[0][0], "讲义")
+            self.assertEqual(hits[0][1], "第 3 页")
+            self.assertIn("ACID", hits[0][2])
+        engine.dispose()
+
+
 class AgentServiceTest(unittest.IsolatedAsyncioTestCase):
     """服务层：使用内存 SQLite 与假模型客户端，验证循环、落库与权限。"""
 
@@ -417,7 +724,7 @@ class AgentServiceTest(unittest.IsolatedAsyncioTestCase):
 
             # 运行上下文与审计记录使用会话绑定的模型。
             state = service._get_session(self.db, session_id, self.user.id)
-            ctx = service._new_context(state, self.user.id, unit_id=None, history=[])
+            ctx = service._new_context(self.db, state, self.user.id, unit_id=None, history=[])
             self.assertEqual(ctx.model, "model-a")
             run = service._start_run(self.db, ctx)
             self.assertEqual(run.model, "model-a")
@@ -519,7 +826,7 @@ class AgentServiceTest(unittest.IsolatedAsyncioTestCase):
         run = self.db.exec(select(AgentRun)).one()
         self.assertEqual(run.status, "completed")
         self.assertEqual(run.total_tokens, 30)
-        self.assertEqual(run.prompt_version, "tutor.system.v3")
+        self.assertEqual(run.prompt_version, "tutor.system.v4")
         self.assertIn("苏格拉底", run.prompt_text)
         self.assertEqual(len(run.prompt_hash), 64)
         self.assertIn("search_course_materials", run.tools_json)

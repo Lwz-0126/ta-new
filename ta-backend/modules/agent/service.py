@@ -442,7 +442,7 @@ def _append_message(
 
 
 def _start_run(db: Session, ctx: AgentContext) -> AgentRun:
-    prompt_text = build_teacher_prompt(ctx)
+    prompt_text = ctx.instructions
     run = AgentRun(
         id=ctx.run_id,
         session_id=ctx.session_id,
@@ -563,13 +563,14 @@ def _row_to_summary(row: AgentRun) -> RunSummary:
 
 
 def _new_context(
+    db: Session,
     state: AgentSession,
     user_id: int,
     *,
     unit_id: str | None,
     history: list[dict[str, str]],
 ) -> AgentContext:
-    return AgentContext(
+    ctx = AgentContext(
         user_id=user_id,
         run_id=uuid.uuid4().hex,
         session_id=state.id,
@@ -579,6 +580,9 @@ def _new_context(
         last_response_id=state.last_response_id,
         history=history,
     )
+    # 在创建上下文时用真实课程数据算一次提示词，审计记录与每轮调用共用同一份。
+    ctx.instructions = build_teacher_prompt(ctx, db)
+    return ctx
 
 
 # ── 对外：非流式问答 ──────────────────────────────────────────────────
@@ -596,7 +600,7 @@ async def send_message(
     async with _lock_for(session_id):
         state = _get_session(db, session_id, user_id)
         history = _recent_history(db, state.id, settings.agent_history_messages)
-        ctx = _new_context(state, user_id, unit_id=unit_id, history=history)
+        ctx = _new_context(db, state, user_id, unit_id=unit_id, history=history)
         started = time.perf_counter()
         run = _start_run(db, ctx)
         stats = RunStats()
@@ -663,7 +667,7 @@ async def stream_message(
     async with _lock_for(session_id):
         state = _get_session(db, session_id, user_id)
         history = _recent_history(db, state.id, settings.agent_history_messages)
-        ctx = _new_context(state, user_id, unit_id=unit_id, history=history)
+        ctx = _new_context(db, state, user_id, unit_id=unit_id, history=history)
         started = time.perf_counter()
         run = _start_run(db, ctx)
         stats = RunStats()
@@ -800,7 +804,7 @@ async def _create_response(
     full_history = _full_history_mode()
     payload = {
         "model": ctx.model or _resolve_model(None),
-        "instructions": build_teacher_prompt(ctx),
+        "instructions": ctx.instructions,
         "input": pending_input,
         "previous_response_id": None if full_history else previous_response_id,
         "tools": TOOL_SCHEMAS,
