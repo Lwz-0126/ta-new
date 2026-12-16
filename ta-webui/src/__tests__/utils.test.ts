@@ -11,8 +11,40 @@ import {
   unitStatusTone,
 } from "@/utils/labels.ts";
 import { isPathActive } from "@/utils/nav.ts";
+import { cleanLatex } from "@/utils/latex.ts";
 import { isLoading } from "@/utils/status.ts";
 import { dotClass, surfaceClass } from "@/utils/tone.ts";
+
+
+describe("utils/latex", () => {
+  it("cleans inline formulas into readable text", () => {
+    expect(cleanLatex("$1 + 1 = 2$")).toBe("1 + 1 = 2");
+    expect(cleanLatex("访问是 $O(1)$，很快")).toBe("访问是 O(1)，很快");
+    expect(cleanLatex(String.raw`记作 $\Omega$ 和 $\omega$`)).toBe("记作 Ω 和 ω");
+  });
+
+  it("cleans block formulas with commands and scripts", () => {
+    const input = String.raw`$$\text{地址}(i) = \text{起始地址} + i \times \text{元素大小}$$`;
+    expect(cleanLatex(input)).toContain("地址(i) = 起始地址 + i × 元素大小");
+    expect(cleanLatex(input)).not.toContain("$");
+    expect(cleanLatex(input)).not.toContain("\\");
+  });
+
+  it("handles fractions, braces and greek sets", () => {
+    expect(cleanLatex(String.raw`$\Omega=\{\omega_1,\omega_2,\dots\}$`)).toContain(
+      "Ω={ω₁,ω₂,…}",
+    );
+    expect(cleanLatex(String.raw`$P(A|B)=\frac{P(A\cap B)}{P(B)}$`)).toContain(
+      "(P(A∩ B))/(P(B))",
+    );
+  });
+
+  it("leaves plain text and unpaired dollars untouched", () => {
+    expect(cleanLatex("价格是 $5，不确定")).toBe("价格是 $5，不确定");
+    expect(cleanLatex("普通文本没有公式")).toBe("普通文本没有公式");
+    expect(cleanLatex("")).toBe("");
+  });
+});
 
 describe("utils/errors", () => {
   it("extracts messages from ApiError, Error, and unknown values", () => {

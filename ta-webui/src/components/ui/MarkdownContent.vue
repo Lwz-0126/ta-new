@@ -2,6 +2,8 @@
 import DOMPurify from "dompurify";
 import MarkdownIt from "markdown-it";
 
+import { cleanLatex } from "@/utils/latex.ts";
+
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true });
 
 md.renderer.rules.link_open = (tokens, index, options, _env, self) => {
@@ -19,7 +21,9 @@ import { computed } from "vue";
 
 const props = defineProps<{ content: string }>();
 
-const html = computed(() => DOMPurify.sanitize(md.render(props.content), { ADD_ATTR: ["target"] }));
+const html = computed(() =>
+  DOMPurify.sanitize(md.render(cleanLatex(props.content)), { ADD_ATTR: ["target"] }),
+);
 </script>
 
 <template>
