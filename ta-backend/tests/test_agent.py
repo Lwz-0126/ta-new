@@ -381,6 +381,8 @@ class NewToolTest(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertTrue(other.ok)
                 self.assertNotIn("我的私密会话", other.content)
+                # bob 只有未命名空会话，不应作为历史记录返回。
+                self.assertIn("还没有历史会话", other.content)
         engine.dispose()
 
     async def test_web_search_blocked_by_default(self) -> None:
@@ -709,6 +711,7 @@ class AgentServiceTest(unittest.IsolatedAsyncioTestCase):
             session_id = service.create_session(
                 self.db, self.user.id, "db-101", "model-b"
             )
+            service.rename_session(self.db, session_id, self.user.id, "模型绑定")
             info = next(
                 item
                 for item in service.list_sessions(self.db, self.user.id)
@@ -734,6 +737,7 @@ class AgentServiceTest(unittest.IsolatedAsyncioTestCase):
             session_id = service.create_session(
                 self.db, self.user.id, None, "my-custom-model"
             )
+            service.rename_session(self.db, session_id, self.user.id, "自定义模型")
             info = next(
                 item
                 for item in service.list_sessions(self.db, self.user.id)
@@ -756,12 +760,12 @@ class AgentServiceTest(unittest.IsolatedAsyncioTestCase):
             service._session_locks.clear()
 
     def test_session_lifecycle_and_pagination(self) -> None:
-        sessions = service.list_sessions(self.db, self.user.id)
-        self.assertEqual(len(sessions), 1)
-        self.assertEqual(sessions[0].title, "")
+        # 刚创建、还没发消息的会话是未命名空壳，不进入历史列表。
+        self.assertEqual(service.list_sessions(self.db, self.user.id), [])
 
         renamed = service.rename_session(self.db, self.session_id, self.user.id, "我的会话")
         self.assertEqual(renamed.title, "我的会话")
+        self.assertEqual(len(service.list_sessions(self.db, self.user.id)), 1)
 
         state = service._get_session(self.db, self.session_id, self.user.id)
         for index in range(5):

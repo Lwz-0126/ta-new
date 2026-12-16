@@ -91,7 +91,9 @@ export const useChatStore = defineStore("chat", () => {
   }
 
   async function loadSessions(): Promise<void> {
-    sessions.value = await listSessions();
+    const all = await listSessions();
+    // 空标题 = 还没发送过消息的空壳会话，不展示也不恢复。
+    sessions.value = all.filter((item) => item.title.trim().length > 0);
     // 页面刚加载时会话可能是从 localStorage 恢复的，用列表里的实际模型校准选中项。
     const current = sessions.value.find((item) => item.id === sessionId.value);
     if (current) {
@@ -183,10 +185,11 @@ export const useChatStore = defineStore("chat", () => {
     const context = { courseId: nextCourseId, unitId: nextUnitId };
 
     try {
-      // 后端模式下刷新页面时优先恢复上一个会话；会话不属于当前用户或被删除时，
-      // 后端返回 AGENT_SESSION_NOT_FOUND，这里自动新建，不把错误抛给页面。
+      // 先取历史列表：只有已经产生过消息（有标题）的会话才允许恢复。
+      // 页面初始化和「新建对话」都不再预先创建空会话，避免留下未命名对话。
+      await loadSessions();
       const stored = loadSessionId();
-      if (stored !== null) {
+      if (stored !== null && sessions.value.some((item) => item.id === stored)) {
         try {
           messages.value = await listMessages(stored, context);
           await loadRuns(stored);
@@ -196,16 +199,14 @@ export const useChatStore = defineStore("chat", () => {
           if (!(cause instanceof ApiError && cause.code === "AGENT_SESSION_NOT_FOUND")) {
             throw cause;
           }
-          saveSessionId(null);
-          sessionId.value = null;
         }
       }
 
-      const created = await createSession(nextCourseId, currentModel.value);
-      sessionId.value = created.id;
-      saveSessionId(agentBackendMode ? created.id : null);
-      messages.value = await listMessages(created.id, context);
-      await loadRuns(created.id);
+      // 没有可恢复会话时保持空状态；send() 会在首条消息时创建会话。
+      sessionId.value = null;
+      saveSessionId(null);
+      messages.value = [];
+      runsById.value = new Map();
     } catch (cause) {
       error.value = errorMessage(cause);
       // 初始化失败不能把 store 锁死在 initialized=true，否则网络恢复后也无法重试。
@@ -344,10 +345,12 @@ export const useChatStore = defineStore("chat", () => {
   async function reset(): Promise<void> {
     streamController?.abort();
     messages.value = [];
+    runsById.value = new Map();
     sessionId.value = null;
     saveSessionId(null);
     error.value = null;
     initialized.value = false;
+    // 新会话不落空壳：等用户发出第一条消息再创建。
     await init(courseId.value, unitId.value);
   }
 

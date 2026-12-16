@@ -619,9 +619,11 @@ async def list_recent_sessions(ctx: AgentContext, args: RecentSessionsArgs) -> s
                 .order_by(AgentSession.updated_at.desc())  # type: ignore[union-attr]
                 .limit(args.limit)
             ).all()
+            # 未命名会话是没发送过消息的空壳，不作为历史记录返回给模型。
             items = [
-                (row.title or "未命名会话", row.model, row.updated_at.isoformat())
+                (row.title, row.model, row.updated_at.isoformat())
                 for row in rows
+                if row.title and row.title.strip()
             ]
     except Exception as exc:  # noqa: BLE001 - 工具入口需把所有异常转成模型可读文本
         logger.warning("查询历史会话失败：%s", exc)

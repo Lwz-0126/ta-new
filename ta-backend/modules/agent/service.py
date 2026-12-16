@@ -312,7 +312,8 @@ def list_sessions(db: Session, user_id: int) -> list[SessionInfo]:
         .where(AgentSession.user_id == user_id)
         .order_by(AgentSession.updated_at.desc())
     ).all()
-    return [_to_session_info(row) for row in rows]
+    # 空标题说明还没产生过用户消息，属于未命名空会话，不进入历史列表。
+    return [_to_session_info(row) for row in rows if row.title.strip()]
 
 
 def update_session(

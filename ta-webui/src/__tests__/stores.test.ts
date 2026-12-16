@@ -92,6 +92,7 @@ describe("stores", () => {
     const agentApi = await import("@/api/agent.ts");
     const chat = useChatStore();
     await chat.init("dsa", "bst");
+    await chat.send("你好");
     const sessionBefore = chat.sessionId;
     const messagesBefore = chat.messages.length;
     expect(messagesBefore).toBeGreaterThan(0);
@@ -126,6 +127,7 @@ describe("stores", () => {
 
     await courses.loadCourses();
     await chat.init("dsa", "bst");
+    await chat.send("你好");
     await progress.loadAll();
     await resources.loadAll();
     await agent.load();
@@ -193,7 +195,7 @@ describe("stores", () => {
     expect(session.isAdmin).toBe(true);
   });
 
-  it("retries chat initialization after a failed first attempt", async () => {
+  it("creates a session only on the first message and retries after a failed create", async () => {
     const agentApi = await import("@/api/agent.ts");
     const chat = useChatStore();
     const spy = vi
@@ -203,25 +205,32 @@ describe("stores", () => {
 
     await chat.init("dsa", null);
     expect(chat.sessionId).toBeNull();
+    expect(chat.error).toBeNull();
+    expect(spy).not.toHaveBeenCalled();
+
+    expect(await chat.send("你好")).toBeNull();
+    expect(chat.sessionId).toBeNull();
     expect(chat.error).toContain("offline");
 
-    await chat.init("dsa", null);
+    expect(await chat.send("你好")).not.toBeNull();
     expect(chat.sessionId).toBe("retry-session");
-    expect(chat.messages.length).toBeGreaterThan(0);
+    expect(chat.messages.some((item) => item.role === "user")).toBe(true);
     spy.mockRestore();
   });
 
-  it("creates a new chat session when the course changes", async () => {
+  it("does not create an empty session when the course changes", async () => {
     const chat = useChatStore();
     await chat.init("dsa", null);
-    const firstSessionId = chat.sessionId;
-    expect(firstSessionId).not.toBeNull();
+    expect(chat.sessionId).toBeNull();
     expect(chat.courseId).toBe("dsa");
 
     await chat.switchContext("prob", null);
 
     expect(chat.courseId).toBe("prob");
-    expect(chat.sessionId).not.toBe(firstSessionId);
-    expect(chat.messages.length).toBeGreaterThan(0);
+    expect(chat.sessionId).toBeNull();
+    expect(chat.messages).toEqual([]);
+
+    expect(await chat.send("你好")).not.toBeNull();
+    expect(chat.sessionId).not.toBeNull();
   });
 });
