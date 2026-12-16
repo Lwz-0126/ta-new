@@ -10,6 +10,8 @@ const KnowledgeDetailView = () => import("../views/KnowledgeDetailView.vue");
 const ProgressView = () => import("../views/ProgressView.vue");
 const AdminView = () => import("../views/AdminView.vue");
 const ResourceAdminView = () => import("../views/ResourceAdminView.vue");
+const CourseAdminView = () => import("../views/CourseAdminView.vue");
+const CourseReviewView = () => import("../views/CourseReviewView.vue");
 const AgentAdminView = () => import("../views/AgentAdminView.vue");
 const SystemView = () => import("../views/SystemView.vue");
 const NotFoundView = () => import("../views/NotFoundView.vue");
@@ -61,6 +63,18 @@ const routes: RouteRecordRaw[] = [
     name: "admin-resources",
     component: ResourceAdminView,
     meta: { title: "资源库", requiresAdmin: true },
+  },
+  {
+    path: "/admin/courses",
+    name: "admin-courses",
+    component: CourseAdminView,
+    meta: { title: "课程管理", requiresAdmin: true },
+  },
+  {
+    path: "/admin/courses/:courseId/review",
+    name: "admin-course-review",
+    component: CourseReviewView,
+    meta: { title: "课程审阅", requiresAdmin: true },
   },
   {
     path: "/admin/agent",

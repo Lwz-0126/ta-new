@@ -7,12 +7,17 @@ dependencies = [
     "openai>=1.60.0",
     "pydantic-settings>=2.16.3",
     "pyjwt>=2.15.1",
+    "pypdf>=5.1.0",
+    "python-multipart>=0.0.20",
+    "python-pptx>=1.0.2",
     "sqlmodel>=0.0.50",
     "uvicorn>=0.54.0",
 ]
 
 [dependency-groups]
 dev = [
+    "httpx>=0.28.1",
+    "pytest>=8.3.4",
     "ruff>=0.17.5",
 ]
 
@@ -25,6 +30,10 @@ build-backend = "hatchling.build"
 
 [tool.uv]
 package = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
 
 # 只安装这些目录：scripts/ 是开发工具，core/ modules/ 是应用代码，均无 __init__.py
 # （PEP 420 命名空间包），所以显式列出。main.py 不安装：uvicorn 会把当前目录加进 sys.path。

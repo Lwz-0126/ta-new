@@ -4,6 +4,8 @@
      响应模型 https://fastapi.tiangolo.com/zh/tutorial/response-model/
 """
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -35,6 +37,9 @@ class UserPublic(BaseModel):
 
 # token_type 是 OAuth2 固定的协议值（Bearer 认证），永远是 "bearer"：
 # 放在模型默认值里成为唯一定义，返回值处就不用再硬编码一遍。
+# role 供前端判断能否进入 /admin/*：MVP 尚无角色表，先统一返回 admin，
+# 将来引入角色时再改成从用户记录读取。
 class Token(BaseModel):
     access_token: str
     token_type: str = "bearer"
+    role: Literal["learner", "admin"] = "admin"

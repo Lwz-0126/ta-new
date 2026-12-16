@@ -29,6 +29,8 @@ def init_db() -> None:
     """
     from modules.agent import models as agent_models
     from modules.auth import models as auth_models  # noqa: F401
+    from modules.course import models as course_models  # noqa: F401
+    from modules.resource import models as resource_models  # noqa: F401
 
     SQLModel.metadata.create_all(enging)
     agent_models.ensure_run_columns(enging)

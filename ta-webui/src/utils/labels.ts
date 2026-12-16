@@ -2,6 +2,7 @@ import type {
   CourseStatus,
   Genre,
   ResourceStatus,
+  ReviewStatus,
   ToolSideEffect,
   UnitStatus,
 } from "@/types/index.ts";
@@ -39,6 +40,11 @@ export function resourceStatusBadge(status: ResourceStatus): StatusBadge {
     return badge("解析失败", "danger");
   }
   return badge("已导入", "neutral");
+}
+
+/** 知识点审阅状态：draft → approved（人工闸门）。 */
+export function reviewStatusBadge(status: ReviewStatus): StatusBadge {
+  return status === "approved" ? badge("已确认", "success") : badge("待确认", "warning");
 }
 
 export function sideEffectBadge(sideEffect: ToolSideEffect): StatusBadge {

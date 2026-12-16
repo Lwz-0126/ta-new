@@ -8,6 +8,7 @@ const route = useRoute();
 const items = [
   { label: "控制台", path: "/admin", exact: true },
   { label: "资源库", path: "/admin/resources", exact: false },
+  { label: "课程", path: "/admin/courses", exact: false },
   { label: "智能体", path: "/admin/agent", exact: false },
 ];
 </script>
