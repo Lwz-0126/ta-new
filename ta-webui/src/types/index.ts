@@ -37,10 +37,17 @@ export interface Session {
   id: string;
 }
 
+export interface ModelInfo {
+  id: string;
+  label: string;
+  is_default: boolean;
+}
+
 export interface SessionInfo {
   id: string;
   title: string;
   course_id: string | null;
+  model: string;
   created_at: string;
   updated_at: string;
 }

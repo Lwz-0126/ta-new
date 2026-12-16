@@ -9,6 +9,7 @@ import ErrorBanner from "@/components/ui/ErrorBanner.vue";
 import { useRecorder } from "@/composables/useRecorder.ts";
 import { useTts } from "@/composables/useTts.ts";
 import { agentBackendMode, demoMode } from "@/config.ts";
+import { useAgentStore } from "@/stores/agent.ts";
 import { useChatStore } from "@/stores/chat.ts";
 import { useCoursesStore } from "@/stores/courses.ts";
 import { useToastStore } from "@/stores/toast.ts";
@@ -18,6 +19,7 @@ const route = useRoute();
 const router = useRouter();
 const chat = useChatStore();
 const courses = useCoursesStore();
+const agent = useAgentStore();
 const toast = useToastStore();
 
 const draft = ref("");
@@ -32,6 +34,17 @@ const {
   supported: recorderSupported,
   toggle: toggleRecording,
 } = useRecorder(handleTranscript);
+
+const selectedModel = computed(() => {
+  const current = chat.currentModel;
+  return current && agent.models.some((item) => item.id === current)
+    ? current
+    : (agent.models[0]?.id ?? "");
+});
+
+const currentSession = computed(() =>
+  chat.sessions.find((item) => item.id === chat.sessionId) ?? null,
+);
 
 const suggestions = computed(() => [
   `继续学习「${courses.currentUnit?.title ?? "当前单元"}」`,
@@ -65,6 +78,10 @@ async function sendText(text: string): Promise<void> {
   }
 
   await scrollToBottom();
+  // 首条消息会自动生成会话标题，刷新列表让历史对话立即可见。
+  if (agentBackendMode) {
+    await chat.loadSessions();
+  }
 }
 
 function send(): void {
@@ -91,7 +108,55 @@ async function newSession(): Promise<void> {
   stopTts();
   await chat.reset();
   await scrollToBottom();
+  if (agentBackendMode) {
+    await chat.loadSessions();
+  }
   toast.show("已开始新会话");
+}
+
+async function onSessionChange(event: Event): Promise<void> {
+  const id = (event.target as HTMLSelectElement).value;
+  if (!id) {
+    return;
+  }
+  stopTts();
+  await chat.switchTo(id);
+  await scrollToBottom();
+}
+
+async function onModelChange(event: Event): Promise<void> {
+  const model = (event.target as HTMLSelectElement).value;
+  if (!model) {
+    return;
+  }
+  await chat.switchModel(model);
+  await scrollToBottom();
+  if (agentBackendMode) {
+    await chat.loadSessions();
+  }
+  toast.show(`已切换到 ${model}，后续回复使用新模型`);
+}
+
+async function renameCurrent(): Promise<void> {
+  const title = window.prompt("给这个会话起个名字", currentSession.value?.title ?? "");
+  if (title === null || title.trim().length === 0) {
+    return;
+  }
+  await chat.renameCurrentSession(title.trim());
+  await chat.loadSessions();
+  toast.show("会话已重命名");
+}
+
+async function deleteCurrent(): Promise<void> {
+  const id = chat.sessionId;
+  if (id === null || !window.confirm("确定删除这个会话及其全部消息？")) {
+    return;
+  }
+  stopTts();
+  await chat.deleteById(id);
+  await chat.loadSessions();
+  await scrollToBottom();
+  toast.show("会话已删除");
 }
 
 function openCourse(): void {
@@ -139,6 +204,10 @@ onMounted(async () => {
   }
 
   await chat.init(initialCourseId, courses.currentUnitId ?? queryUnit ?? null);
+  await agent.load();
+  if (agentBackendMode) {
+    await chat.loadSessions();
+  }
   await scrollToBottom();
 });
 </script>
@@ -217,6 +286,56 @@ onMounted(async () => {
             新会话
           </button>
         </div>
+      </div>
+
+      <div
+        class="mx-auto flex w-full max-w-[880px] flex-wrap items-center gap-2 px-5 pb-2 sm:px-8"
+      >
+        <template v-if="agentBackendMode">
+          <span class="text-[11px] text-slate-400">历史会话</span>
+          <select
+            :value="chat.sessionId ?? ''"
+            class="max-w-[210px] rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 outline-none transition focus:border-slate-400"
+            :disabled="chat.sessions.length === 0"
+            @change="onSessionChange"
+          >
+            <option v-if="chat.sessions.length === 0" value="">暂无历史会话</option>
+            <option v-for="item in chat.sessions" :key="item.id" :value="item.id">
+              {{ item.title || "未命名会话" }}
+            </option>
+          </select>
+          <button
+            type="button"
+            class="rounded px-1.5 py-0.5 text-[11px] text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
+            :disabled="!currentSession"
+            @click="renameCurrent"
+          >
+            重命名
+          </button>
+          <button
+            type="button"
+            class="rounded px-1.5 py-0.5 text-[11px] text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-40"
+            :disabled="!currentSession"
+            @click="deleteCurrent"
+          >
+            删除
+          </button>
+          <span class="mx-1 h-3 w-px bg-slate-200" />
+        </template>
+
+        <span class="text-[11px] text-slate-400">模型</span>
+        <select
+          :value="selectedModel"
+          class="max-w-[210px] rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 outline-none transition focus:border-slate-400"
+          :disabled="agent.models.length === 0"
+          title="切换后当前会话保留历史消息，后续回复用新模型"
+          @change="onModelChange"
+        >
+          <option v-if="agent.models.length === 0" value="">加载中…</option>
+          <option v-for="model in agent.models" :key="model.id" :value="model.id">
+            {{ model.label }}{{ model.is_default ? "（默认）" : "" }}
+          </option>
+        </select>
       </div>
     </div>
 

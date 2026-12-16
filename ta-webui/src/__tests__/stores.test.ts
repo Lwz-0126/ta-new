@@ -48,6 +48,74 @@ describe("stores", () => {
     expect(resources.items.filter((item) => item.id === created.id)).toHaveLength(1);
   });
 
+  it("switches historical sessions and keeps their model", async () => {
+    const agentApi = await import("@/api/agent.ts");
+    const chat = useChatStore();
+    await chat.init("dsa", "bst");
+
+    const sessionList = [
+      {
+        id: "s1",
+        title: "第一会话",
+        course_id: "dsa",
+        model: "model-a",
+        created_at: "",
+        updated_at: "",
+      },
+      {
+        id: "s2",
+        title: "第二会话",
+        course_id: "dsa",
+        model: "model-b",
+        created_at: "",
+        updated_at: "",
+      },
+    ];
+    vi.spyOn(agentApi, "listSessions").mockResolvedValue(sessionList);
+    vi.spyOn(agentApi, "listMessages").mockResolvedValue([
+      { id: "m1", role: "assistant", content: "历史回复" },
+    ]);
+    vi.spyOn(agentApi, "listRuns").mockResolvedValue([]);
+
+    await chat.loadSessions();
+    expect(chat.sessions).toHaveLength(2);
+
+    await chat.switchTo("s2");
+    expect(chat.sessionId).toBe("s2");
+    expect(chat.currentModel).toBe("model-b");
+    expect(chat.messages[0]?.content).toBe("历史回复");
+
+    vi.restoreAllMocks();
+  });
+
+  it("switches model in place, keeping the current session and history", async () => {
+    const agentApi = await import("@/api/agent.ts");
+    const chat = useChatStore();
+    await chat.init("dsa", "bst");
+    const sessionBefore = chat.sessionId;
+    const messagesBefore = chat.messages.length;
+    expect(messagesBefore).toBeGreaterThan(0);
+
+    const createSpy = vi.spyOn(agentApi, "createSession");
+    const updateSpy = vi.spyOn(agentApi, "updateSession").mockResolvedValue({
+      id: sessionBefore ?? "s",
+      title: "演示会话",
+      course_id: "dsa",
+      model: "model-b",
+      created_at: "",
+      updated_at: "",
+    });
+    await chat.switchModel("model-b");
+
+    expect(chat.currentModel).toBe("model-b");
+    expect(chat.sessionId).toBe(sessionBefore);
+    expect(chat.messages).toHaveLength(messagesBefore);
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(updateSpy).toHaveBeenCalledWith(sessionBefore, { model: "model-b" });
+
+    vi.restoreAllMocks();
+  });
+
   it("clears all domain stores on session logout", async () => {
     const session = useSessionStore();
     const chat = useChatStore();

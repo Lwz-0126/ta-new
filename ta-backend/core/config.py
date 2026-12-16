@@ -32,6 +32,9 @@ class Settings(BaseSettings):
     # OpenAI 模型调用（agent 模块使用）
     openai_api_key: str
     openai_model: str = "gpt-4.1"
+    # 前端可切换的模型白名单（英文逗号分隔）；留空时只允许 openai_model。
+    # 顺序即前端下拉顺序，第一项作为默认模型。
+    agent_models: str = ""
     # 可选：兼容 OpenAI Responses API 的中转地址；不填则使用官方地址
     openai_base_url: str | None = None
     # 工具调用历史模式：previous_response 依赖服务端保存响应；full 每轮重放完整对话
@@ -47,6 +50,21 @@ class Settings(BaseSettings):
     # 副作用工具默认拒绝执行；确认风险后由环境配置显式开启。
     agent_allow_external_tools: bool = False
     agent_allow_paid_tools: bool = False
+
+    # 联网搜索工具：tavily / serper，需同时配置 API Key 才会真正发请求。
+    search_provider: str = "tavily"
+    search_api_key: str | None = None
+
+    @property
+    def available_models(self) -> list[str]:
+        """解析模型白名单：去重、去空，保证默认模型始终在列表里。"""
+        candidates = [
+            item.strip() for item in self.agent_models.split(",") if item.strip()
+        ]
+        default = self.openai_model.strip()
+        if default and default not in candidates:
+            candidates.insert(0, default)
+        return candidates or ([default] if default else [])
 
 
 settings = Settings()  # type: ignore[call-arg]

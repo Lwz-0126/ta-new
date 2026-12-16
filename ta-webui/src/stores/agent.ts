@@ -1,14 +1,15 @@
 import { computed, ref } from "vue";
 import { defineStore } from "pinia";
 
-import { listPrompts, listTools } from "@/api/agent.ts";
-import type { PromptInfo, ToolInfo } from "@/types/index.ts";
+import { listModels, listPrompts, listTools } from "@/api/agent.ts";
+import type { ModelInfo, PromptInfo, ToolInfo } from "@/types/index.ts";
 import { errorMessage } from "@/utils/errors.ts";
 import { isLoading, type LoadStatus } from "@/utils/status.ts";
 
 export const useAgentStore = defineStore("agent", () => {
   const tools = ref<ToolInfo[]>([]);
   const prompts = ref<PromptInfo[]>([]);
+  const models = ref<ModelInfo[]>([]);
 
   const status = ref<LoadStatus>("idle");
   const error = ref<string | null>(null);
@@ -21,7 +22,11 @@ export const useAgentStore = defineStore("agent", () => {
     status.value = "loading";
     error.value = null;
 
-    const [toolResult, promptResult] = await Promise.allSettled([listTools(), listPrompts()]);
+    const [toolResult, promptResult, modelResult] = await Promise.allSettled([
+      listTools(),
+      listPrompts(),
+      listModels(),
+    ]);
 
     if (toolResult.status === "fulfilled") {
       tools.value = toolResult.value;
@@ -35,15 +40,22 @@ export const useAgentStore = defineStore("agent", () => {
       error.value = errorMessage(promptResult.reason, "无法加载智能体配置");
     }
 
+    if (modelResult.status === "fulfilled") {
+      models.value = modelResult.value;
+    } else if (error.value === null) {
+      error.value = errorMessage(modelResult.reason, "无法加载模型列表");
+    }
+
     status.value = error.value === null ? "ready" : "error";
   }
 
   function clear(): void {
     tools.value = [];
     prompts.value = [];
+    models.value = [];
     status.value = "idle";
     error.value = null;
   }
 
-  return { tools, prompts, status, error, loading, load, clear };
+  return { tools, prompts, models, status, error, loading, load, clear };
 });

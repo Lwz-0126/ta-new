@@ -7,8 +7,8 @@ import {
   listMessages,
   listRuns,
   listSessions,
-  renameSession,
   streamMessage,
+  updateSession,
 } from "@/api/agent.ts";
 import { agentBackendMode } from "@/config.ts";
 import {
@@ -21,6 +21,7 @@ import { errorMessage } from "@/utils/errors.ts";
 
 const VOICE_KEY = "ta.voice";
 const SESSION_KEY = "ta.chatSession";
+const MODEL_KEY = "ta.agentModel";
 
 function loadVoiceEnabled(): boolean {
   const stored = localStorage.getItem(VOICE_KEY);
@@ -39,10 +40,23 @@ function saveSessionId(id: string | null): void {
   }
 }
 
+function loadModel(): string | null {
+  return agentBackendMode ? localStorage.getItem(MODEL_KEY) : null;
+}
+
+function saveModel(model: string | null): void {
+  if (model === null) {
+    localStorage.removeItem(MODEL_KEY);
+  } else {
+    localStorage.setItem(MODEL_KEY, model);
+  }
+}
+
 export const useChatStore = defineStore("chat", () => {
   const messages = ref<ChatMessage[]>([]);
   const sessions = ref<SessionInfo[]>([]);
   const sessionId = ref<string | null>(loadSessionId());
+  const currentModel = ref<string | null>(loadModel());
   const sending = ref(false);
   const initialized = ref(false);
   const error = ref<string | null>(null);
@@ -78,16 +92,73 @@ export const useChatStore = defineStore("chat", () => {
 
   async function loadSessions(): Promise<void> {
     sessions.value = await listSessions();
+    // 页面刚加载时会话可能是从 localStorage 恢复的，用列表里的实际模型校准选中项。
+    const current = sessions.value.find((item) => item.id === sessionId.value);
+    if (current) {
+      currentModel.value = current.model;
+      saveModel(current.model);
+    }
   }
 
   async function renameCurrentSession(title: string): Promise<void> {
     if (sessionId.value === null) {
       return;
     }
-    const updated = await renameSession(sessionId.value, title);
+    const updated = await updateSession(sessionId.value, { title });
     const index = sessions.value.findIndex((item) => item.id === updated.id);
     if (index >= 0) {
       sessions.value[index] = updated;
+    }
+  }
+
+  /** 切换到历史会话：加载消息和运行统计，并同步该会话绑定的模型。 */
+  async function switchTo(id: string): Promise<void> {
+    if (id === sessionId.value) {
+      return;
+    }
+    const target = sessions.value.find((item) => item.id === id);
+    streamController?.abort();
+    sending.value = false;
+    toolStatus.value = null;
+    error.value = null;
+    sessionId.value = id;
+    saveSessionId(agentBackendMode ? id : null);
+    if (target) {
+      currentModel.value = target.model;
+      saveModel(target.model);
+    }
+    const context = { courseId: courseId.value, unitId: unitId.value };
+    try {
+      messages.value = await listMessages(id, context);
+      await loadRuns(id);
+    } catch (cause) {
+      messages.value = [];
+      error.value = errorMessage(cause);
+    }
+  }
+
+  /** 切换模型：当前会话原地换模型，历史消息保留，后续回复用新模型继续。 */
+  async function switchModel(model: string): Promise<void> {
+    if (model === currentModel.value) {
+      return;
+    }
+    currentModel.value = model;
+    saveModel(model);
+
+    // 还没有会话：只记住选择，下次发送时用它创建会话即可。
+    if (sessionId.value === null) {
+      return;
+    }
+
+    // 已有会话：PATCH 会话绑定的模型，消息与运行记录都不动（与 Claude Code 的 /model 一致）。
+    try {
+      const updated = await updateSession(sessionId.value, { model });
+      const index = sessions.value.findIndex((item) => item.id === updated.id);
+      if (index >= 0) {
+        sessions.value[index] = updated;
+      }
+    } catch (cause) {
+      error.value = errorMessage(cause);
     }
   }
 
@@ -130,7 +201,7 @@ export const useChatStore = defineStore("chat", () => {
         }
       }
 
-      const created = await createSession(nextCourseId);
+      const created = await createSession(nextCourseId, currentModel.value);
       sessionId.value = created.id;
       saveSessionId(agentBackendMode ? created.id : null);
       messages.value = await listMessages(created.id, context);
@@ -174,7 +245,7 @@ export const useChatStore = defineStore("chat", () => {
 
     if (currentSessionId === null) {
       try {
-        const created = await createSession(courseId.value);
+        const created = await createSession(courseId.value, currentModel.value);
         currentSessionId = created.id;
         sessionId.value = currentSessionId;
         saveSessionId(agentBackendMode ? currentSessionId : null);
@@ -298,6 +369,7 @@ export const useChatStore = defineStore("chat", () => {
     messages,
     sessions,
     sessionId,
+    currentModel,
     sending,
     error,
     courseId,
@@ -308,6 +380,8 @@ export const useChatStore = defineStore("chat", () => {
     loadSessions,
     renameCurrentSession,
     deleteById,
+    switchTo,
+    switchModel,
     init,
     setContext,
     switchContext,

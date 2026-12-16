@@ -36,6 +36,7 @@ from modules.agent.schemas import (
     AgentContext,
     ChatMessage,
     MessageReply,
+    ModelInfo,
     RunSummary,
     SessionInfo,
     ToolRun,
@@ -77,6 +78,11 @@ class AgentSessionNotFound(ServiceError):
     code = "AGENT_SESSION_NOT_FOUND"
     default_detail = "会话不存在"
     status_code = 404
+
+
+class AgentModelNotAllowed(ServiceError):
+    code = "AGENT_MODEL_NOT_ALLOWED"
+    default_detail = "该模型不在允许列表中"
 
 
 class AgentEmptyMessage(ServiceError):
@@ -194,12 +200,78 @@ def _lock_for(session_id: str) -> asyncio.Lock:
 
 
 # ── 会话与消息 ────────────────────────────────────────────────────────
-def create_session(db: Session, user_id: int, course_id: str | None) -> str:
-    """新建会话，返回会话 id。"""
+def available_models() -> list[str]:
+    """返回当前允许使用的模型 id 列表。"""
+    return settings.available_models
+
+
+def _resolve_model(model: str | None) -> str:
+    """把空值/不在白名单的模型安全解析成本次运行实际可用的模型。
+
+    新建/切换会话时走 _validate_model 严格校验；这里处理的是历史会话里可能残留的
+    旧模型 id——配置变更后不让老会话直接 400，而是回退到默认模型。
+    """
+    candidate = (model or "").strip()
+    # 未配置白名单时是自由模式，历史会话里的自定义模型要原样保留。
+    if candidate and not settings.agent_models.strip():
+        return candidate
+    allowed = available_models()
+    if candidate in allowed:
+        return candidate
+    return allowed[0] if allowed else settings.openai_model
+
+
+def _validate_model(model: str | None) -> str:
+    """校验用户选择的模型。
+
+    未配置 AGENT_MODELS 白名单时允许任意模型 id（本地自由切换）；配置了白名单后
+    只允许列表内的模型，避免把任意字符串透传给付费供应商。
+    """
+    candidate = (model or "").strip()
+    if not candidate:
+        return _resolve_model(None)
+    if not settings.agent_models.strip():
+        return candidate
+    if candidate not in available_models():
+        raise AgentModelNotAllowed(f"模型 {candidate!r} 不在允许列表中")
+    return candidate
+
+
+# 常见模型的展示名；未在表中的模型 id 原样显示，方便自定义型号。
+_MODEL_LABELS: dict[str, str] = {
+    "deepseek-v4-pro": "DeepSeek V4 Pro（深度推理）",
+    "deepseek-flash": "DeepSeek Flash（快速）",
+    "deepseek-v4-flash": "DeepSeek V4 Flash（快速·旧名）",
+    "deepseek-chat": "DeepSeek Chat（旧版）",
+    "deepseek-reasoner": "DeepSeek Reasoner（旧版）",
+    "gpt-4.1": "GPT-4.1",
+    "gpt-4.1-mini": "GPT-4.1 Mini",
+}
+
+
+def list_models() -> list[ModelInfo]:
+    """给前端展示的模型列表，第一项为默认模型。"""
+    models = available_models()
+    default = models[0] if models else settings.openai_model
+    return [
+        ModelInfo(
+            id=item,
+            label=_MODEL_LABELS.get(item, item),
+            is_default=item == default,
+        )
+        for item in models
+    ]
+
+
+def create_session(
+    db: Session, user_id: int, course_id: str | None, model: str | None = None
+) -> str:
+    """新建会话，绑定课程与模型，返回会话 id。"""
     session = AgentSession(
         id=uuid.uuid4().hex,
         user_id=user_id,
         course_id=(course_id or "").strip() or None,
+        model=_validate_model(model),
     )
     db.add(session)
     db.commit()
@@ -228,6 +300,7 @@ def _to_session_info(row: AgentSession) -> SessionInfo:
         id=row.id,
         title=row.title,
         course_id=row.course_id,
+        model=_resolve_model(row.model),
         created_at=row.created_at.isoformat() if row.created_at else "",
         updated_at=row.updated_at.isoformat() if row.updated_at else "",
     )
@@ -242,14 +315,35 @@ def list_sessions(db: Session, user_id: int) -> list[SessionInfo]:
     return [_to_session_info(row) for row in rows]
 
 
-def rename_session(db: Session, session_id: str, user_id: int, title: str) -> SessionInfo:
+def update_session(
+    db: Session,
+    session_id: str,
+    user_id: int,
+    *,
+    title: str | None = None,
+    model: str | None = None,
+) -> SessionInfo:
+    """更新会话标题和/或模型；切换模型只影响后续运行，历史消息与运行记录不变。"""
     row = _get_session(db, session_id, user_id)
-    row.title = title.strip()
+    if title is not None:
+        row.title = title.strip()
+    if model is not None:
+        new_model = _validate_model(model)
+        if new_model != row.model:
+            # 换模型后旧的 response_id 属于另一模型，继续 previous_response 续接会 404。
+            # 清空指针，下一轮自然回退到完整上下文重放；历史消息与运行记录保持不变。
+            row.last_response_id = None
+        row.model = new_model
     row.updated_at = utcnow()
     db.add(row)
     db.commit()
     db.refresh(row)
     return _to_session_info(row)
+
+
+def rename_session(db: Session, session_id: str, user_id: int, title: str) -> SessionInfo:
+    """兼容旧调用：只更新标题。"""
+    return update_session(db, session_id, user_id, title=title)
 
 
 def delete_session(db: Session, session_id: str, user_id: int) -> None:
@@ -357,7 +451,7 @@ def _start_run(db: Session, ctx: AgentContext) -> AgentRun:
         prompt_version=PROMPT_VERSION,
         prompt_text=prompt_text,
         prompt_hash=hashlib.sha256(prompt_text.encode("utf-8")).hexdigest(),
-        model=settings.openai_model,
+        model=ctx.model or _resolve_model(None),
     )
     db.add(run)
     db.commit()
@@ -479,6 +573,7 @@ def _new_context(
         user_id=user_id,
         run_id=uuid.uuid4().hex,
         session_id=state.id,
+        model=_resolve_model(state.model),
         course_id=state.course_id,
         unit_id=(unit_id or "").strip() or None,
         last_response_id=state.last_response_id,
@@ -704,7 +799,7 @@ async def _create_response(
     """统一封装模型调用：任意轮次的 response_id 失效都能用完整上下文重放一次。"""
     full_history = _full_history_mode()
     payload = {
-        "model": settings.openai_model,
+        "model": ctx.model or _resolve_model(None),
         "instructions": build_teacher_prompt(ctx),
         "input": pending_input,
         "previous_response_id": None if full_history else previous_response_id,

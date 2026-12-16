@@ -46,6 +46,7 @@ def _migrate_agent_columns() -> None:
     additions = {
         "agent_message": {"run_id": "VARCHAR"},
         "agent_run": {"model_calls": "INTEGER NOT NULL DEFAULT 0"},
+        "agent_session": {"model": "VARCHAR NOT NULL DEFAULT ''"},
     }
     for table, columns in additions.items():
         if table not in inspector.get_table_names():

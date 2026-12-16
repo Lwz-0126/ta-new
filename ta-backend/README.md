@@ -43,7 +43,8 @@ dev
 | `ALGORITHM` | JWT 签名算法 | `HS256` |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | Token 有效期，单位为分钟 | `1440` |
 | `OPENAI_API_KEY` | 模型 API 密钥（OpenAI / DeepSeek 等），供智能体模块调用大模型 | **必填** |
-| `OPENAI_MODEL` | 模型名 | `gpt-4.1` |
+| `OPENAI_MODEL` | 默认模型名 | `gpt-4.1` |
+| `AGENT_MODELS` | 前端可切换模型白名单，英文逗号分隔；留空时允许任意模型 id（本地自由切换） | 空 |
 | `OPENAI_BASE_URL` | 兼容 Responses API 的中转地址，例如 DeepSeek | 空，使用官方地址 |
 | `OPENAI_TOOL_HISTORY` | 工具调用历史模式：`previous_response` 或 `full` | `previous_response` |
 | `AGENT_MAX_TURNS` | 单轮问答最多允许几次工具调用 | `5` |
@@ -87,8 +88,12 @@ scripts/                 开发期工具脚本，应用运行时不导入
 | POST | `/auth/register` | 用户注册 |
 | POST | `/auth/login` | 用户登录，返回 `access_token` |
 | GET | `/auth/me` | 获取当前用户信息，需携带 `Authorization: Bearer <token>` |
-| POST | `/agent/sessions` | 新建教学会话，返回会话 id |
-| GET | `/agent/sessions/{id}/messages` | 会话消息历史 |
+| POST | `/agent/sessions` | 新建教学会话（可指定 `course_id` / `model`），返回会话 id |
+| GET | `/agent/sessions` | 当前用户的会话列表（标题、模型、更新时间） |
+| PATCH | `/agent/sessions/{id}` | 更新会话标题和/或模型 |
+| DELETE | `/agent/sessions/{id}` | 删除会话及消息、运行记录 |
+| GET | `/agent/models` | 可切换的模型列表 |
+| GET | `/agent/sessions/{id}/messages` | 会话消息历史（支持 `limit` / `offset`） |
 | GET | `/agent/sessions/{id}/runs` | 会话运行统计（模型调用、工具、耗时） |
 | POST | `/agent/sessions/{id}/messages` | 发送消息（非流式），返回助教回复 |
 | POST | `/agent/sessions/{id}/messages/stream` | 发送消息（SSE 流式），逐字输出并落库 |
@@ -100,6 +105,7 @@ scripts/                 开发期工具脚本，应用运行时不导入
 ### Agent 模块要点
 
 - 会话、消息与运行记录分别落在 `agent_session` / `agent_message` / `agent_run` 三张表，服务重启不丢历史；
+- 会话绑定模型，可在页面上切换；切换只影响后续运行，历史消息与运行审计保持当时的模型；模型 id 必须在 `AGENT_MODELS` 白名单内；
 - 每次运行记录状态、模型调用次数、工具调用、token 用量与耗时，便于核算成本与排错；
 - 工具统一做超时（默认 5s）与异常降级，失败结果会作为 `function_call_output` 交回模型，不会中断 SSE 流；
 - `previous_response_id` 失效时，后端用最近 `AGENT_HISTORY_MESSAGES` 条消息重放上下文，不依赖模型侧长期保存；

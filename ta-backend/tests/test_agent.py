@@ -18,7 +18,7 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from modules.agent import service, tools
-from modules.agent.models import AgentMessage, AgentRun
+from modules.agent.models import AgentMessage, AgentRun, AgentSession
 from modules.agent.schemas import AgentContext
 from modules.agent.tools import RegisteredTool, execute_tool, register_tool
 from modules.auth.models import User
@@ -245,6 +245,105 @@ class ToolTest(unittest.IsolatedAsyncioTestCase):
             register_tool(OptionalArgs, side_effect="read")(probe)
 
 
+class NewToolTest(unittest.IsolatedAsyncioTestCase):
+    """新增工具：计算安全、讲义检索、用户隔离、external 默认拒绝。"""
+
+    async def call(self, name: str, payload: str, **ctx_kwargs) -> object:
+        return await execute_tool(
+            name, payload, AgentContext(user_id=7, run_id="run-new-tool", **ctx_kwargs)
+        )
+
+    async def test_calculate_basic_and_safe(self) -> None:
+        result = await self.call("calculate", '{"expression": "(3+5)*2 + sqrt(16)"}')
+        self.assertTrue(result.ok)
+        self.assertIn("= 20", result.content)
+
+        blocked = await self.call("calculate", '{"expression": "__import__(\'os\').system(\'id\')"}')
+        self.assertTrue(blocked.ok)
+        self.assertIn("无法计算", blocked.content)
+
+        blocked2 = await self.call("calculate", '{"expression": "1/0"}')
+        self.assertTrue(blocked2.ok)
+        self.assertIn("无法计算", blocked2.content)
+
+    async def test_describe_data(self) -> None:
+        result = await self.call("describe_data", '{"values": "78,85,90,66,72"}')
+        self.assertTrue(result.ok)
+        self.assertIn("均值：78.2", result.content)
+
+        bad = await self.call("describe_data", '{"values": "abc,def"}')
+        self.assertTrue(bad.ok)
+        self.assertIn("数据格式不对", bad.content)
+
+    async def test_convert_base(self) -> None:
+        result = await self.call(
+            "convert_base", '{"value": "1010", "from_base": 2, "to_base": 16}'
+        )
+        self.assertTrue(result.ok)
+        self.assertIn("= A（16 进制）", result.content)
+
+        bad = await self.call(
+            "convert_base", '{"value": "zzz", "from_base": 2, "to_base": 10}'
+        )
+        self.assertTrue(bad.ok)
+        self.assertIn("不是合法", bad.content)
+
+    async def test_search_lecture_docs_reads_real_markdown(self) -> None:
+        result = await self.call("search_lecture_docs", '{"keyword": "教学智能体"}')
+        self.assertTrue(result.ok)
+        self.assertIn("讲义", result.content)
+
+    async def test_recent_sessions_is_user_scoped(self) -> None:
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as db:
+            alice = User(username="alice_tool", password_hash="x")
+            bob = User(username="bob_tool", password_hash="x")
+            db.add(alice)
+            db.add(bob)
+            db.commit()
+            db.refresh(alice)
+            db.refresh(bob)
+            mine = service.create_session(db, alice.id, "db-101")
+            row = db.get(AgentSession, mine)
+            row.title = "我的私密会话"
+            db.add(row)
+            service.create_session(db, bob.id, "prob-101")
+            db.commit()
+
+            with patch.object(tools, "enging", engine):
+                result = await self.call("list_recent_sessions", '{"limit": 10}')
+                # ctx.user_id 固定为 7，既不是 alice 也不是 bob，应查不到任何会话。
+                self.assertTrue(result.ok)
+                self.assertIn("还没有历史会话", result.content)
+
+                other = await execute_tool(
+                    "list_recent_sessions",
+                    '{"limit": 10}',
+                    AgentContext(user_id=bob.id, run_id="run-bob"),
+                )
+                self.assertTrue(other.ok)
+                self.assertNotIn("我的私密会话", other.content)
+        engine.dispose()
+
+    async def test_web_search_blocked_by_default(self) -> None:
+        result = await self.call("web_search", '{"query": "最新消息"}')
+        self.assertFalse(result.ok)
+        self.assertIn("配置未启用", result.content)
+
+        with (
+            patch.object(tools.settings, "agent_allow_external_tools", True),
+            patch.object(tools.settings, "search_api_key", None),
+        ):
+            result2 = await self.call("web_search", '{"query": "最新消息"}')
+        self.assertTrue(result2.ok)
+        self.assertIn("未启用", result2.content)
+
+
 class AgentServiceTest(unittest.IsolatedAsyncioTestCase):
     """服务层：使用内存 SQLite 与假模型客户端，验证循环、落库与权限。"""
 
@@ -286,6 +385,55 @@ class AgentServiceTest(unittest.IsolatedAsyncioTestCase):
             service.AgentModelError,
         )
 
+    def test_model_list_and_session_model_binding(self) -> None:
+        with (
+            patch.object(service.settings, "agent_models", "model-a,model-b"),
+            patch.object(service.settings, "openai_model", "model-a"),
+        ):
+            models = service.list_models()
+            self.assertEqual([model.id for model in models], ["model-a", "model-b"])
+            self.assertTrue(models[0].is_default)
+            self.assertFalse(models[1].is_default)
+
+            # 白名单外的模型必须被拒绝，避免把任意 id 透传给供应商。
+            with self.assertRaises(service.AgentModelNotAllowed):
+                service.create_session(self.db, self.user.id, None, "evil-model")
+
+            session_id = service.create_session(
+                self.db, self.user.id, "db-101", "model-b"
+            )
+            info = next(
+                item
+                for item in service.list_sessions(self.db, self.user.id)
+                if item.id == session_id
+            )
+            self.assertEqual(info.model, "model-b")
+
+            # 切换模型只改会话绑定，不改历史。
+            changed = service.update_session(
+                self.db, session_id, self.user.id, model="model-a"
+            )
+            self.assertEqual(changed.model, "model-a")
+
+            # 运行上下文与审计记录使用会话绑定的模型。
+            state = service._get_session(self.db, session_id, self.user.id)
+            ctx = service._new_context(state, self.user.id, unit_id=None, history=[])
+            self.assertEqual(ctx.model, "model-a")
+            run = service._start_run(self.db, ctx)
+            self.assertEqual(run.model, "model-a")
+
+    def test_custom_model_allowed_without_whitelist(self) -> None:
+        with patch.object(service.settings, "agent_models", ""):
+            session_id = service.create_session(
+                self.db, self.user.id, None, "my-custom-model"
+            )
+            info = next(
+                item
+                for item in service.list_sessions(self.db, self.user.id)
+                if item.id == session_id
+            )
+            self.assertEqual(info.model, "my-custom-model")
+
     def test_session_lock_entries_expire(self) -> None:
         service._session_locks.clear()
         try:
@@ -326,6 +474,21 @@ class AgentServiceTest(unittest.IsolatedAsyncioTestCase):
             service.list_messages(self.db, self.session_id, self.user.id)
         self.assertEqual(self.db.exec(select(AgentMessage)).all(), [])
         self.assertEqual(self.db.exec(select(AgentRun)).all(), [])
+
+    async def test_session_model_reaches_model_payload_and_run(self) -> None:
+        fake = FakeClient([FakeResponse([], "你好，我是小教。", "resp_model")])
+        with (
+            patch.object(service.settings, "agent_models", ""),
+            patch.object(service, "client", fake),
+        ):
+            session_id = service.create_session(
+                self.db, self.user.id, None, "custom-model"
+            )
+            await service.send_message(self.db, session_id, "你好", self.user.id)
+
+        self.assertEqual(fake.responses.calls[0]["model"], "custom-model")
+        run = self.db.exec(select(AgentRun)).one()
+        self.assertEqual(run.model, "custom-model")
 
     async def test_tool_loop_and_persistence(self) -> None:
         fake = FakeClient(

@@ -63,6 +63,8 @@ class AgentSession(SQLModel, table=True):
     id: str = Field(primary_key=True)
     user_id: int = Field(foreign_key="user.id", index=True)
     course_id: str | None = Field(default=None, index=True)
+    # 会话绑定的模型；空字符串表示使用服务端默认模型（兼容旧会话）。
+    model: str = ""
     title: str = ""
     last_response_id: str | None = None
     created_at: datetime = Field(default_factory=utcnow)

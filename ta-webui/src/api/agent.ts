@@ -2,6 +2,7 @@ import { agentBackendMode, demoMode } from "@/config.ts";
 import { ApiError } from "@/types/errors.ts";
 import type {
   ChatMessage,
+  ModelInfo,
   PromptInfo,
   RunSummary,
   Session,
@@ -11,7 +12,10 @@ import type {
 } from "@/types/index.ts";
 import { request, streamSse } from "./client.ts";
 
-export async function createSession(courseId?: string | null): Promise<Session> {
+export async function createSession(
+  courseId?: string | null,
+  model?: string | null,
+): Promise<Session> {
   if (demoMode && !agentBackendMode) {
     const { createDemoSession } = await import("@/demo/tutor.ts");
     return createDemoSession(courseId);
@@ -19,8 +23,17 @@ export async function createSession(courseId?: string | null): Promise<Session> 
 
   return request<Session>("/agent/sessions", {
     method: "POST",
-    body: { course_id: courseId ?? null },
+    body: { course_id: courseId ?? null, model: model ?? null },
   });
+}
+
+export async function listModels(): Promise<ModelInfo[]> {
+  if (demoMode && !agentBackendMode) {
+    const { demoModels } = await import("@/demo/agent.ts");
+    return demoModels.map((model) => ({ ...model }));
+  }
+
+  return request<ModelInfo[]>("/agent/models");
 }
 
 export async function listSessions(): Promise<SessionInfo[]> {
@@ -31,15 +44,16 @@ export async function listSessions(): Promise<SessionInfo[]> {
   return request<SessionInfo[]>("/agent/sessions");
 }
 
-export async function renameSession(
+export async function updateSession(
   sessionId: string,
-  title: string,
+  patch: { title?: string; model?: string },
 ): Promise<SessionInfo> {
   if (demoMode && !agentBackendMode) {
     return {
       id: sessionId,
-      title,
+      title: patch.title ?? "演示会话",
       course_id: null,
+      model: patch.model ?? "demo-tutor",
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
@@ -47,8 +61,15 @@ export async function renameSession(
 
   return request<SessionInfo>(`/agent/sessions/${sessionId}`, {
     method: "PATCH",
-    body: { title },
+    body: patch,
   });
+}
+
+export async function renameSession(
+  sessionId: string,
+  title: string,
+): Promise<SessionInfo> {
+  return updateSession(sessionId, { title });
 }
 
 export async function deleteSession(sessionId: string): Promise<void> {

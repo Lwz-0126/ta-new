@@ -23,6 +23,7 @@ from modules.agent.prompts import PROMPT_INFOS
 from modules.agent.schemas import (
     ChatMessage,
     MessageReply,
+    ModelInfo,
     PromptInfo,
     RunSummary,
     SendMessageRequest,
@@ -53,7 +54,9 @@ def create_session(
     req: SessionCreate, session: SessionDep, user: CurrentUser
 ) -> Session:
     """新建一次教学会话，返回会话 id。"""
-    return Session(id=service.create_session(session, user.id, req.course_id))
+    return Session(
+        id=service.create_session(session, user.id, req.course_id, req.model)
+    )
 
 
 @router.get("/sessions", response_model=list[SessionInfo])
@@ -63,11 +66,13 @@ def list_sessions(session: SessionDep, user: CurrentUser) -> list[SessionInfo]:
 
 
 @router.patch("/sessions/{session_id}", response_model=SessionInfo)
-def rename_session(
+def update_session(
     session_id: str, req: SessionPatch, session: SessionDep, user: CurrentUser
 ) -> SessionInfo:
-    """重命名会话标题。"""
-    return service.rename_session(session, session_id, user.id, req.title)
+    """更新会话标题和/或模型。"""
+    return service.update_session(
+        session, session_id, user.id, title=req.title, model=req.model
+    )
 
 
 @router.delete("/sessions/{session_id}")
@@ -110,6 +115,12 @@ async def send_message(
     return await service.send_message(
         session, session_id, req.text, user.id, req.unit_id
     )
+
+
+@router.get("/models", response_model=list[ModelInfo])
+def list_models(user: CurrentUser) -> list[ModelInfo]:
+    """列出前端可切换的模型。"""
+    return service.list_models()
 
 
 @router.get("/tools", response_model=list[ToolInfo])

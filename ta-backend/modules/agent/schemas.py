@@ -9,10 +9,19 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 
+class ModelInfo(BaseModel):
+    """前端可选择的模型元信息。"""
+
+    id: str
+    label: str
+    is_default: bool = False
+
+
 class SessionCreate(BaseModel):
-    """新建会话：course_id 可空，表示尚未绑定课程。"""
+    """新建会话：course_id 可空；model 可空，表示使用服务端默认模型。"""
 
     course_id: str | None = Field(default=None, max_length=64)
+    model: str | None = Field(default=None, max_length=128)
 
 
 class Session(BaseModel):
@@ -25,12 +34,16 @@ class SessionInfo(BaseModel):
     id: str
     title: str
     course_id: str | None = None
+    model: str
     created_at: str
     updated_at: str
 
 
 class SessionPatch(BaseModel):
-    title: str = Field(min_length=1, max_length=64)
+    """会话可更新字段：标题和模型至少给一个。"""
+
+    title: str | None = Field(default=None, min_length=1, max_length=64)
+    model: str | None = Field(default=None, max_length=128)
 
 
 class ChatMessage(BaseModel):
@@ -110,12 +123,14 @@ class AgentContext:
     - session_id / course_id / unit_id：当前会话与学习位置，供提示词与工具注入；
     - last_response_id：上一轮模型 response 的 id，会话多轮延续用；失效时 service
       会退回用 history 重放上下文，所以它不是唯一的事实来源；
-    - history：入库的历史消息（已裁剪），仅作为 response_id 失效时的兜底上下文。
+    - history：入库的历史消息（已裁剪），仅作为 response_id 失效时的兜底上下文；
+    - model：本轮实际使用的模型，来自会话绑定，写入运行审计记录。
     """
 
     user_id: int
     run_id: str
     session_id: str = ""
+    model: str = ""
     course_id: str | None = None
     unit_id: str | None = None
     last_response_id: str | None = None

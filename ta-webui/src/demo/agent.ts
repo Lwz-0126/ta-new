@@ -1,4 +1,8 @@
-import type { PromptInfo, ToolInfo } from "@/types/index.ts";
+import type { ModelInfo, PromptInfo, ToolInfo } from "@/types/index.ts";
+
+export const demoModels: ModelInfo[] = [
+  { id: "demo-tutor", label: "演示导师", is_default: true },
+];
 
 export const demoTools: ToolInfo[] = [
   {
