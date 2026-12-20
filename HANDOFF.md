@@ -53,19 +53,25 @@ cd D:\projects\ta-new\ta-backend
    课程状态 `draft/verified/published`；资源类型只有 `ppt` / `video`。
 2. **解析出口统一是「带定位标记的 Markdown」**：PPT/PDF 出 `## 第 N 页`，字幕出 `## 00:03:20–00:03:24`，
    读取时按 `## ` 切成片段，`locator` 直接就是页码或时间轴（字幕不需要 Whisper 就有时间戳）。
-3. **fragments 在读取时切**，id 用「资源 id + 序号」，所以同一份资料多次读取结果稳定，但跨版本不稳定。
+3. **片段落表**：解析成功后整批写入 `ResourceFragment`，接口片段 id 用自增主键，重新解析前保持稳定。
 4. **树不存 `kind` 列**：叶子=unit，深度 0 的有子节点=chapter，更深=section，由结构推导。
 5. **先修存逗号分隔 id，后继不存**：反查「谁的先修里有我」，改一处不会两边不同步。
 6. **审阅字段先埋**：`review_status` / `difficulty` / `source_resource_id` 都有列有接口（PATCH review），
    `knowledge.md` 顶部显示「N/M 已确认」，P1 的编辑器可以直接长在这上面。
 
-## 六、已知边界（P0 待做，按优先级）
+## 六、已知边界（2026-12 更新）
 
-1. **外键未开**：SQLite 默认不校验外键，删资源/删父节点会留下悬空引用（删资源前做了引用计数拦截，但没有级联）。
-2. **解析是同步的**：`parsing` 状态不会真的出现；大文件会撞上前端 15 秒超时。
-3. **节点不能改正文**：只有「新增」和「审阅」，改内容要等 P1。
-4. 列表没有分页；没有全文检索；fragment id 不稳定（P2 建 `ResourceFragment` 表）。
-5. 根目录 `ta.db` 被误提交进 Git（12 KB），建议 `git rm --cached ta.db` 并加根 `.gitignore`。
+已解决：外键（SQLite 连接开启 `PRAGMA foreign_keys=ON`，删除在 service 里显式级联）、
+解析改异步（上传返回 `parsing`，后台任务 + 前端轮询）、节点编辑/删除/解绑/删课程/发布/LLM 生成草稿、
+片段表（`ResourceFragment`）、列表分页与关键词过滤。
+
+仍待处理：
+
+1. **角色**：登录统一返回 `role=admin`，没有真正的角色表。
+2. **PPTX 抽取仍粗**：已按位置排序、去页码、支持表格与组合形状，但页眉/页脚文字、图表/SmartArt 还会进正文。
+3. **生成草稿**：需要可用的 OpenAI 配置；课程已有节点时拒绝生成；生成延迟可能几十秒。
+4. 前端 `stores.test.ts` 里 7 个 chat 相关用例是旧债（与 course/resource 无关，合并前已失败）。
+5. 根目录/后端 `ta.db` 不要提交（已在 `.gitignore`）。
 
 ## 七、环境坑（踩过的，别再踩）
 
@@ -80,15 +86,16 @@ cd D:\projects\ta-new\ta-backend
 
 ## 八、Git 注意事项
 
-- 分支 `feat/course-resource` 还没推送；`main` 上已经有队友的 `agent` 模块（`core/llm.py` + `modules/agent/`）。
+- 模块已合并进 `main`；2026-12 起直接在 `main` 开发与推送（推前先 `git pull --rebase`），`feat/course-resource` 可删。
 - 提交信息格式：`type(scope): 中文描述`，type 用 feat / fix / refactor / docs / test / chore。
 - 别提交 `.env`、`ta.db`、`storage/`、`.venv/`（都已在 `.gitignore` 里）。
 - 开工前先 `git pull`；`git push` 被拒就先 `git pull --no-rebase` 再推。
 
 ## 九、下一步建议
 
-1. **推 PR**：`git push -u origin HEAD`，让队友过一遍那 15 个接口的字段名。
-2. **P0 三件**：外键 + 级联 + 环检测；解析改异步（`BackgroundTasks` + 前端轮询）；测试补到 12 个以上。
-3. **接真实课件**：`uv run python -m scripts.seed --dir D:\课件\...`，按 PPT 实际页数改
+1. **角色体系**：给 `User` 加 `role`，登录不再硬编码 admin。
+2. **前端补全**：知识库页展示审阅状态、`verified` 状态流转、列表“加载更多”。
+3. **解析质量**：PPTX 页眉/页脚过滤、图表/SmartArt 抽取；`guess_genre` 已去掉「答案」误判，可再按标题/占位符加权。
+4. **生成草稿的打磨**：生成前清空确认、预览草稿再落库、失败重试提示。
+5. **接真实课件**：`uv run python -m scripts.seed --dir D:\课件\...`，按 PPT 实际页数改
    `scripts/seed.py` 里的 `MAIN_RESOURCE_BINDINGS`。
-4. **P1**：节点编辑接口 + 管理端课程编辑器 + LLM 生成知识表草稿（审阅闭环）。
