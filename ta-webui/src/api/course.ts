@@ -6,9 +6,12 @@ import type {
   CourseDetail,
   CoursePublic,
   CourseSummary,
+  DeleteResult,
   NodeCreate,
   NodeDetail,
   NodeSummary,
+  NodeUpdate,
+  ResourceRef,
   ReviewStatus,
   UnitDetail,
 } from "@/types/index.ts";
@@ -132,4 +135,104 @@ export async function getKnowledgeMarkdown(courseId: string): Promise<string> {
 
   const blob = await requestBlob(`/courses/${courseId}/knowledge.md`);
   return blob.text();
+}
+
+/** 审阅时修正节点（只改给出的字段）。 */
+export async function updateNode(
+  courseId: string,
+  nodeId: string,
+  payload: NodeUpdate,
+): Promise<NodeDetail> {
+  if (demoMode) {
+    const { updateDemoNode } = await import("@/demo/courses.ts");
+    return updateDemoNode(courseId, nodeId, payload);
+  }
+
+  return request<NodeDetail>(`/courses/${courseId}/nodes/${nodeId}`, {
+    method: "PATCH",
+    body: payload,
+  });
+}
+
+/** 发布课程：所有节点都确认后才会成功。 */
+export async function publishCourse(courseId: string): Promise<CoursePublic> {
+  if (demoMode) {
+    const { publishDemoCourse } = await import("@/demo/courses.ts");
+    return publishDemoCourse(courseId);
+  }
+
+  return request<CoursePublic>(`/courses/${courseId}/publish`, { method: "POST" });
+}
+
+/** 用一份已解析资料让模型生成知识树草稿（课程必须为空；模型调用可能几十秒）。 */
+export async function generateCourse(
+  courseId: string,
+  resourceId: string,
+): Promise<CourseDetail> {
+  if (demoMode) {
+    throw new ApiError(400, "演示模式不调用模型，请关闭演示模式后再试");
+  }
+
+  return request<CourseDetail>(`/courses/${courseId}/generate`, {
+    method: "POST",
+    body: { resource_id: resourceId },
+    timeoutMs: 180_000,
+  });
+}
+
+export async function deleteNode(courseId: string, nodeId: string): Promise<DeleteResult> {
+  if (demoMode) {
+    const { deleteDemoNode } = await import("@/demo/courses.ts");
+    return deleteDemoNode(courseId, nodeId);
+  }
+
+  return request<DeleteResult>(`/courses/${courseId}/nodes/${nodeId}`, { method: "DELETE" });
+}
+
+export async function deleteCourse(courseId: string): Promise<DeleteResult> {
+  if (demoMode) {
+    const { deleteDemoCourse } = await import("@/demo/courses.ts");
+    return deleteDemoCourse(courseId);
+  }
+
+  return request<DeleteResult>(`/courses/${courseId}`, { method: "DELETE" });
+}
+
+export async function unbindNodeResource(
+  courseId: string,
+  nodeId: string,
+  resourceId: string,
+): Promise<DeleteResult> {
+  if (demoMode) {
+    const { unbindDemoNodeResource } = await import("@/demo/courses.ts");
+    return unbindDemoNodeResource(courseId, nodeId, resourceId);
+  }
+
+  return request<DeleteResult>(
+    `/courses/${courseId}/nodes/${nodeId}/resources/${resourceId}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function unbindCourseResource(
+  courseId: string,
+  resourceId: string,
+): Promise<DeleteResult> {
+  if (demoMode) {
+    const { unbindDemoCourseResource } = await import("@/demo/courses.ts");
+    return unbindDemoCourseResource(courseId, resourceId);
+  }
+
+  return request<DeleteResult>(`/courses/${courseId}/resources/${resourceId}`, {
+    method: "DELETE",
+  });
+}
+
+export async function getCourseResources(courseId: string): Promise<ResourceRef[]> {
+  if (demoMode) {
+    const { demoCourseResources } = await import("@/demo/courses.ts");
+    return demoCourseResources(courseId);
+  }
+
+  return request<ResourceRef[]>(`/courses/${courseId}/resources`);
 }

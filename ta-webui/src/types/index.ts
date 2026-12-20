@@ -263,6 +263,21 @@ export interface NodeCreate {
   source_resource_id?: string | null;
 }
 
+/** 审阅时修正节点：只传要改的字段。 */
+export interface NodeUpdate {
+  title?: string;
+  summary?: string;
+  content_md?: string;
+  difficulty?: number;
+  prerequisites?: string;
+  order_index?: number;
+  source_resource_id?: string | null;
+}
+
+export interface DeleteResult {
+  deleted: boolean;
+}
+
 export interface BindResult {
   bound: boolean;
 }

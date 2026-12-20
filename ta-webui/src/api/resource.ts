@@ -1,15 +1,16 @@
 import { demoMode } from "@/config.ts";
 import { ApiError } from "@/types/errors.ts";
-import type { ResourceDetail, ResourceSummary } from "@/types/index.ts";
+import type { DeleteResult, ResourceContent, ResourceDetail, ResourceSummary } from "@/types/index.ts";
 import { request, requestForm } from "./client.ts";
 
-export async function listResources(): Promise<ResourceSummary[]> {
+export async function listResources(query = ""): Promise<ResourceSummary[]> {
   if (demoMode) {
     const { listDemoResources } = await import("@/demo/resources.ts");
     return listDemoResources();
   }
 
-  return request<ResourceSummary[]>("/resources");
+  const q = query.trim();
+  return request<ResourceSummary[]>(`/resources${q ? `?q=${encodeURIComponent(q)}` : ""}`);
 }
 
 export async function getResource(resourceId: string): Promise<ResourceDetail> {
@@ -36,4 +37,23 @@ export async function uploadResource(file: File, title: string): Promise<Resourc
   form.append("title", title);
 
   return requestForm<ResourceSummary>("/resources", form);
+}
+
+/** 解析后的完整 Markdown（给调试 / 查看全文用）。 */
+export async function getResourceContent(resourceId: string): Promise<ResourceContent> {
+  if (demoMode) {
+    const { demoResourceContent } = await import("@/demo/resources.ts");
+    return demoResourceContent(resourceId);
+  }
+
+  return request<ResourceContent>(`/resources/${resourceId}/content`);
+}
+
+export async function deleteResource(resourceId: string): Promise<DeleteResult> {
+  if (demoMode) {
+    const { deleteDemoResource } = await import("@/demo/resources.ts");
+    return deleteDemoResource(resourceId);
+  }
+
+  return request<DeleteResult>(`/resources/${resourceId}`, { method: "DELETE" });
 }

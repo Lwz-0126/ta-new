@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 
+import { deleteResource, getResourceContent } from "@/api/resource.ts";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import AppModal from "@/components/ui/AppModal.vue";
 import ErrorBanner from "@/components/ui/ErrorBanner.vue";
@@ -8,6 +9,7 @@ import PageHeader from "@/components/ui/PageHeader.vue";
 import StatusBadge from "@/components/ui/StatusBadge.vue";
 import { useResourcesStore } from "@/stores/resources.ts";
 import { useToastStore } from "@/stores/toast.ts";
+import type { ResourceContent } from "@/types/index.ts";
 import { errorMessage } from "@/utils/errors.ts";
 import { genreBadge, resourceStatusBadge } from "@/utils/labels.ts";
 
@@ -25,6 +27,12 @@ const fileInput = ref<HTMLInputElement | null>(null);
 
 const detailOpen = ref(false);
 const detail = computed(() => resources.current);
+const query = ref("");
+const contentOpen = ref(false);
+const contentLoading = ref(false);
+const content = ref<ResourceContent | null>(null);
+const deleteConfirm = ref(false);
+let pollTimer: ReturnType<typeof setTimeout> | null = null;
 
 const filtered = computed(() =>
   resources.items.filter((item) => {
@@ -54,7 +62,66 @@ function formatDate(value: string): string {
 }
 
 function load(): void {
-  void resources.loadAll();
+  void resources.loadAll(query.value).then(schedulePolling);
+}
+
+function stopPolling(): void {
+  if (pollTimer !== null) {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+}
+
+/** 有解析中的资料就每 2 秒刷新一次，直到没有 parsing。 */
+function schedulePolling(): void {
+  stopPolling();
+  if (!resources.items.some((item) => item.status === "parsing")) {
+    return;
+  }
+  pollTimer = window.setTimeout(async () => {
+    await resources.loadAll(query.value);
+    schedulePolling();
+  }, 2000);
+}
+
+function search(): void {
+  load();
+}
+
+async function openContent(): Promise<void> {
+  if (!detail.value) {
+    return;
+  }
+  contentOpen.value = true;
+  contentLoading.value = true;
+  content.value = null;
+  try {
+    content.value = await getResourceContent(detail.value.id);
+  } catch (cause) {
+    toast.show(errorMessage(cause, "操作失败"));
+    contentOpen.value = false;
+  } finally {
+    contentLoading.value = false;
+  }
+}
+
+async function removeCurrentResource(): Promise<void> {
+  if (!detail.value) {
+    return;
+  }
+  if (!deleteConfirm.value) {
+    deleteConfirm.value = true;
+    return;
+  }
+  try {
+    await deleteResource(detail.value.id);
+    toast.show("材料已删除");
+    deleteConfirm.value = false;
+    closeDetail();
+    await resources.loadAll(query.value);
+  } catch (cause) {
+    toast.show(errorMessage(cause, "操作失败"));
+  }
 }
 
 function pickFile(event: Event): void {
@@ -79,6 +146,7 @@ async function submitUpload(): Promise<void> {
       fileInput.value.value = "";
     }
     toast.show("材料已提交解析");
+    schedulePolling();
   } catch (cause) {
     toast.show(errorMessage(cause, "操作失败"));
   } finally {
@@ -88,6 +156,7 @@ async function submitUpload(): Promise<void> {
 
 async function openDetail(resourceId: string): Promise<void> {
   detailOpen.value = true;
+  deleteConfirm.value = false;
 
   try {
     await resources.loadDetail(resourceId);
@@ -104,6 +173,10 @@ function closeDetail(): void {
 
 onMounted(() => {
   load();
+});
+
+onUnmounted(() => {
+  stopPolling();
 });
 </script>
 
@@ -135,6 +208,19 @@ onMounted(() => {
     <ErrorBanner v-if="resources.error">{{ resources.error }}</ErrorBanner>
 
     <div class="flex flex-wrap items-center gap-2">
+      <input
+        v-model="query"
+        placeholder="搜索标题 / 文件名 / 正文…"
+        class="h-9 min-w-[220px] rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-600 outline-none focus:border-slate-400"
+        @keyup.enter="search"
+      />
+      <button
+        type="button"
+        class="h-9 rounded-md border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 transition hover:border-slate-300"
+        @click="search"
+      >
+        搜索
+      </button>
       <select
         v-model="typeFilter"
         class="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600 outline-none focus:border-slate-400"
@@ -279,6 +365,40 @@ onMounted(() => {
             还没有解析片段
           </p>
         </div>
+
+        <div class="flex flex-wrap items-center justify-end gap-2 pt-2">
+          <button
+            type="button"
+            class="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900"
+            @click="openContent"
+          >
+            查看解析全文
+          </button>
+          <button
+            type="button"
+            class="rounded-md border px-3 py-1.5 text-xs font-medium transition"
+            :class="
+              deleteConfirm
+                ? 'border-red-300 bg-red-50 text-red-600'
+                : 'border-slate-200 text-slate-500 hover:border-red-200 hover:text-red-600'
+            "
+            @click="removeCurrentResource"
+          >
+            {{ deleteConfirm ? "确认删除" : "删除这份材料" }}
+          </button>
+        </div>
+      </div>
+    </AppModal>
+
+    <AppModal :open="contentOpen" title="解析全文" wide @close="contentOpen = false">
+      <div v-if="contentLoading" class="space-y-2">
+        <div v-for="index in 4" :key="index" class="h-8 animate-pulse rounded bg-slate-100" />
+      </div>
+      <div v-else-if="content" class="space-y-2">
+        <p class="text-[11px] text-slate-400">{{ content.title }} · {{ content.status }}</p>
+        <pre
+          class="max-h-[60vh] overflow-auto whitespace-pre-wrap rounded-xl border border-slate-200 bg-slate-50 p-4 font-mono text-[11px] leading-5 text-slate-600"
+        >{{ content.parsed_markdown }}</pre>
       </div>
     </AppModal>
   </div>

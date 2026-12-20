@@ -8,8 +8,8 @@ import MarkdownContent from "@/components/ui/MarkdownContent.vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
 import StatusBadge from "@/components/ui/StatusBadge.vue";
 import { isUnitNode, useCourseAdminStore } from "@/stores/courseAdmin.ts";
-import type { NodeCreate, NodeSummary } from "@/types/index.ts";
-import { reviewStatusBadge } from "@/utils/labels.ts";
+import type { NodeCreate, NodeSummary, NodeUpdate } from "@/types/index.ts";
+import { courseStatusBadge, reviewStatusBadge } from "@/utils/labels.ts";
 
 const route = useRoute();
 const router = useRouter();
@@ -39,10 +39,21 @@ const adding = ref(false);
 const notice = ref<string | null>(null);
 const form = reactive({ parentId: "", title: "", summary: "", content: "", difficulty: 2 });
 
+const editOpen = ref(false);
+const editForm = reactive({ title: "", summary: "", content: "", difficulty: 2 });
+
+const generateOpen = ref(false);
+const generateResourceId = ref("");
+
 const bindResourceId = ref("");
 const locator = ref("");
+const courseBindId = ref("");
+
+const deleteConfirm = ref(false);
+const publishConfirm = ref(false);
 
 const selectedIsUnit = computed(() => (admin.selected ? isUnitNode(admin.selected) : false));
+const hasNodes = computed(() => admin.outline.length > 0);
 
 onMounted(() => {
   if (courseId.value) {
@@ -52,11 +63,77 @@ onMounted(() => {
 
 async function select(node: NodeSummary): Promise<void> {
   notice.value = null;
+  deleteConfirm.value = false;
   await admin.selectNode(courseId.value, node);
 }
 
 async function toggleReview(node: NodeSummary): Promise<void> {
   await admin.toggleReview(courseId.value, node);
+}
+
+function openEdit(): void {
+  const node = admin.selected;
+  if (!node) {
+    return;
+  }
+  editForm.title = node.title;
+  editForm.summary = node.summary;
+  editForm.content = admin.unit?.content_md ?? "";
+  editForm.difficulty = node.difficulty;
+  editOpen.value = true;
+}
+
+async function submitEdit(): Promise<void> {
+  const node = admin.selected;
+  if (!node || !editForm.title.trim()) {
+    notice.value = "标题不能为空";
+    return;
+  }
+
+  const payload: NodeUpdate = {
+    title: editForm.title.trim(),
+    summary: editForm.summary,
+    difficulty: editForm.difficulty,
+  };
+  if (selectedIsUnit.value) {
+    payload.content_md = editForm.content;
+  }
+
+  const ok = await admin.saveNode(courseId.value, node.id, payload);
+  if (ok) {
+    editOpen.value = false;
+    notice.value = "节点已保存。";
+  }
+}
+
+async function submitDeleteNode(): Promise<void> {
+  const node = admin.selected;
+  if (!node) {
+    return;
+  }
+  if (!deleteConfirm.value) {
+    deleteConfirm.value = true;
+    return;
+  }
+
+  const ok = await admin.removeNode(courseId.value, node.id);
+  deleteConfirm.value = false;
+  if (ok) {
+    notice.value = "节点及其子节点已删除。";
+  }
+}
+
+async function submitPublish(): Promise<void> {
+  if (!publishConfirm.value) {
+    publishConfirm.value = true;
+    return;
+  }
+
+  const ok = await admin.publish(courseId.value);
+  publishConfirm.value = false;
+  if (ok) {
+    notice.value = "课程已发布。";
+  }
 }
 
 async function submitAdd(): Promise<void> {
@@ -91,6 +168,19 @@ async function submitAdd(): Promise<void> {
   }
 }
 
+async function submitGenerate(): Promise<void> {
+  if (!generateResourceId.value) {
+    notice.value = "请先选择一份资料";
+    return;
+  }
+  const ok = await admin.generate(courseId.value, generateResourceId.value);
+  if (ok) {
+    generateOpen.value = false;
+    generateResourceId.value = "";
+    notice.value = "已生成草稿，请逐条确认。";
+  }
+}
+
 async function submitBind(): Promise<void> {
   const node = admin.selected;
   if (!node || !bindResourceId.value) {
@@ -102,6 +192,36 @@ async function submitBind(): Promise<void> {
   if (ok) {
     locator.value = "";
     notice.value = "资料已绑定到该知识点。";
+  }
+}
+
+async function removeNodeResource(resourceId: string): Promise<void> {
+  const node = admin.selected;
+  if (!node) {
+    return;
+  }
+  const ok = await admin.removeResourceLink(courseId.value, node.id, resourceId);
+  if (ok) {
+    notice.value = "已解除该知识点的资料引用。";
+  }
+}
+
+async function submitBindCourse(): Promise<void> {
+  if (!courseBindId.value) {
+    notice.value = "请先选择一份资料";
+    return;
+  }
+  const ok = await admin.bindCourseLink(courseId.value, courseBindId.value);
+  if (ok) {
+    courseBindId.value = "";
+    notice.value = "已绑定到整门课程。";
+  }
+}
+
+async function removeCourseResource(resourceId: string): Promise<void> {
+  const ok = await admin.removeCourseLink(courseId.value, resourceId);
+  if (ok) {
+    notice.value = "已解除课程级资料绑定。";
   }
 }
 
@@ -134,6 +254,28 @@ function exportMarkdown(): void {
         </button>
         <button
           type="button"
+          class="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900"
+          :disabled="admin.saving"
+          @click="generateOpen = true"
+        >
+          从资料生成草稿
+        </button>
+        <button
+          type="button"
+          class="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900"
+          :disabled="admin.saving || admin.course?.status === 'published'"
+          @click="submitPublish"
+        >
+          {{
+            admin.course?.status === "published"
+              ? "已发布"
+              : publishConfirm
+                ? "确认发布"
+                : "发布课程"
+          }}
+        </button>
+        <button
+          type="button"
           class="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-slate-800"
           @click="addOpen = true"
         >
@@ -144,8 +286,11 @@ function exportMarkdown(): void {
 
     <ErrorBanner v-if="admin.error">{{ admin.error }}</ErrorBanner>
 
-    <div class="rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-500">
-      审阅进度：<span class="font-medium text-slate-900">{{ admin.approved }}</span> / {{ admin.total }} 已确认
+    <div class="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-500">
+      <span>
+        审阅进度：<span class="font-medium text-slate-900">{{ admin.approved }}</span> / {{ admin.total }} 已确认
+      </span>
+      <StatusBadge v-if="admin.course" :badge="courseStatusBadge(admin.course.status)" />
     </div>
 
     <div v-if="admin.loading" class="text-sm text-slate-400">加载中…</div>
@@ -153,7 +298,7 @@ function exportMarkdown(): void {
     <div v-else class="grid gap-4 lg:grid-cols-[320px_1fr]">
       <aside class="rounded-2xl border border-slate-200 bg-white p-3">
         <p v-if="!flat.length" class="px-2 py-6 text-center text-xs text-slate-400">
-          还没有节点，点右上角「新建章 / 知识点」。
+          还没有节点，点右上角「新建章 / 知识点」或「从资料生成草稿」。
         </p>
 
         <div v-else class="space-y-1">
@@ -176,96 +321,175 @@ function exportMarkdown(): void {
         </div>
       </aside>
 
-      <section class="rounded-2xl border border-slate-200 bg-white p-5">
-        <p v-if="!admin.selected" class="text-sm text-slate-400">从左侧选择一个节点。</p>
+      <section class="space-y-4">
+        <div class="rounded-2xl border border-slate-200 bg-white p-5">
+          <p v-if="!admin.selected" class="text-sm text-slate-400">从左侧选择一个节点。</p>
 
-        <div v-else class="space-y-5">
-          <div class="flex flex-wrap items-start justify-between gap-3">
-            <div class="min-w-0">
-              <h2 class="text-lg font-semibold text-slate-900">{{ admin.selected.title }}</h2>
+          <div v-else class="space-y-5">
+            <div class="flex flex-wrap items-start justify-between gap-3">
+              <div class="min-w-0">
+                <h2 class="text-lg font-semibold text-slate-900">{{ admin.selected.title }}</h2>
+                <p class="mt-1 text-[11px] text-slate-400">
+                  {{ selectedIsUnit ? "知识单元" : "章节节点" }} · 难度 {{ admin.selected.difficulty }}/5 ·
+                  ID {{ admin.selected.id }}
+                </p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <StatusBadge :badge="reviewStatusBadge(admin.selected.review_status)" />
+                <button
+                  type="button"
+                  class="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900"
+                  @click="openEdit"
+                >
+                  编辑
+                </button>
+                <button
+                  type="button"
+                  class="rounded-md px-3 py-1.5 text-xs font-medium transition"
+                  :class="
+                    admin.selected.review_status === 'approved'
+                      ? 'border border-slate-200 text-slate-600 hover:border-slate-300 hover:text-slate-900'
+                      : 'bg-slate-900 text-white hover:bg-slate-800'
+                  "
+                  :disabled="admin.saving"
+                  @click="toggleReview(admin.selected)"
+                >
+                  {{ admin.selected.review_status === "approved" ? "撤回为草稿" : "确认这条" }}
+                </button>
+                <button
+                  type="button"
+                  class="rounded-md border px-3 py-1.5 text-xs font-medium transition"
+                  :class="
+                    deleteConfirm
+                      ? 'border-red-300 bg-red-50 text-red-600'
+                      : 'border-slate-200 text-slate-500 hover:border-red-200 hover:text-red-600'
+                  "
+                  :disabled="admin.saving"
+                  @click="submitDeleteNode"
+                >
+                  {{ deleteConfirm ? "确认删除整棵子树" : "删除节点" }}
+                </button>
+              </div>
+            </div>
+
+            <p v-if="notice" class="rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+              {{ notice }}
+            </p>
+
+            <div v-if="admin.selected.summary">
+              <p class="mb-1.5 text-[11px] font-medium text-slate-400">一句话摘要</p>
+              <p class="text-sm leading-6 text-slate-600">{{ admin.selected.summary }}</p>
+            </div>
+
+            <div>
+              <p class="mb-1.5 text-[11px] font-medium text-slate-400">正文</p>
+              <MarkdownContent v-if="admin.unit?.content_md" :content="admin.unit.content_md" />
+              <p v-else class="text-sm text-slate-400">（这个节点还没有正文）</p>
+            </div>
+
+            <div v-if="admin.unit">
+              <p class="mb-1.5 text-[11px] font-medium text-slate-400">来源资料</p>
+              <p v-if="!admin.unit.resources.length" class="text-sm text-slate-400">还没有绑定资料。</p>
+              <ul v-else class="space-y-1.5">
+                <li
+                  v-for="ref in admin.unit.resources"
+                  :key="ref.resource_id"
+                  class="flex flex-wrap items-center gap-2 text-xs text-slate-600"
+                >
+                  <span class="font-medium text-slate-800">{{ ref.title }}</span>
+                  <span v-if="ref.locator" class="text-slate-400">{{ ref.locator }}</span>
+                  <button
+                    type="button"
+                    class="rounded border border-slate-200 px-1.5 py-0.5 text-[10px] text-slate-400 transition hover:border-red-200 hover:text-red-600"
+                    :disabled="admin.saving"
+                    @click="removeNodeResource(ref.resource_id)"
+                  >
+                    解除
+                  </button>
+                </li>
+              </ul>
+
+              <div v-if="admin.resources.length" class="mt-4 space-y-2">
+                <div class="flex flex-wrap gap-2">
+                  <select
+                    v-model="bindResourceId"
+                    class="h-9 min-w-[220px] rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs text-slate-600 outline-none focus:border-slate-400 focus:bg-white"
+                  >
+                    <option value="">选择一份资料…</option>
+                    <option v-for="resource in admin.resources" :key="resource.id" :value="resource.id">
+                      {{ resource.title }}
+                    </option>
+                  </select>
+                  <input
+                    v-model="locator"
+                    class="h-9 min-w-[180px] rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs outline-none focus:border-slate-400 focus:bg-white"
+                    placeholder='定位，如 "第 3–11 页"'
+                  />
+                  <button
+                    type="button"
+                    class="h-9 rounded-md border border-slate-200 px-3 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900 disabled:opacity-60"
+                    :disabled="admin.saving"
+                    @click="submitBind"
+                  >
+                    绑定资料
+                  </button>
+                </div>
+                <p class="text-[10px] text-slate-400">
+                  定位是自由文本：课件写「第 3–11 页」，视频写「00:03:20–00:06:10」。
+                </p>
+              </div>
+              <p v-else class="mt-3 text-[11px] text-slate-400">资源库还没有资料，先去「资源库」上传。</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="rounded-2xl border border-slate-200 bg-white p-5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-semibold text-slate-900">课程级资料</h3>
               <p class="mt-1 text-[11px] text-slate-400">
-                {{ selectedIsUnit ? "知识单元" : "章节节点" }} · 难度 {{ admin.selected.difficulty }}/5 ·
-                ID {{ admin.selected.id }}
+                绑定到整门课（不定位），用于课程总览里的「关联资料」。
               </p>
             </div>
-            <div class="flex items-center gap-2">
-              <StatusBadge :badge="reviewStatusBadge(admin.selected.review_status)" />
+            <div class="flex flex-wrap items-center gap-2">
+              <select
+                v-model="courseBindId"
+                class="h-9 min-w-[200px] rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs text-slate-600 outline-none focus:border-slate-400 focus:bg-white"
+              >
+                <option value="">选择一份资料…</option>
+                <option v-for="resource in admin.resources" :key="resource.id" :value="resource.id">
+                  {{ resource.title }}
+                </option>
+              </select>
               <button
                 type="button"
-                class="rounded-md px-3 py-1.5 text-xs font-medium transition"
-                :class="
-                  admin.selected.review_status === 'approved'
-                    ? 'border border-slate-200 text-slate-600 hover:border-slate-300 hover:text-slate-900'
-                    : 'bg-slate-900 text-white hover:bg-slate-800'
-                "
+                class="h-9 rounded-md border border-slate-200 px-3 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900"
                 :disabled="admin.saving"
-                @click="toggleReview(admin.selected)"
+                @click="submitBindCourse"
               >
-                {{ admin.selected.review_status === "approved" ? "撤回为草稿" : "确认这条" }}
+                绑定到课程
               </button>
             </div>
           </div>
 
-          <p v-if="notice" class="rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
-            {{ notice }}
-          </p>
-
-          <div v-if="admin.selected.summary">
-            <p class="mb-1.5 text-[11px] font-medium text-slate-400">一句话摘要</p>
-            <p class="text-sm leading-6 text-slate-600">{{ admin.selected.summary }}</p>
-          </div>
-
-          <div>
-            <p class="mb-1.5 text-[11px] font-medium text-slate-400">正文</p>
-            <MarkdownContent v-if="admin.unit?.content_md" :content="admin.unit.content_md" />
-            <p v-else class="text-sm text-slate-400">（这个节点还没有正文）</p>
-          </div>
-
-          <div v-if="admin.unit">
-            <p class="mb-1.5 text-[11px] font-medium text-slate-400">来源资料</p>
-            <p v-if="!admin.unit.resources.length" class="text-sm text-slate-400">还没有绑定资料。</p>
-            <ul v-else class="space-y-1.5">
-              <li
-                v-for="ref in admin.unit.resources"
-                :key="ref.resource_id"
-                class="flex flex-wrap items-center gap-2 text-xs text-slate-600"
+          <p v-if="!admin.courseResources.length" class="mt-3 text-xs text-slate-400">还没有课程级绑定。</p>
+          <ul v-else class="mt-3 space-y-1.5">
+            <li
+              v-for="ref in admin.courseResources"
+              :key="ref.resource_id"
+              class="flex flex-wrap items-center gap-2 text-xs text-slate-600"
+            >
+              <span class="font-medium text-slate-800">{{ ref.title }}</span>
+              <button
+                type="button"
+                class="rounded border border-slate-200 px-1.5 py-0.5 text-[10px] text-slate-400 transition hover:border-red-200 hover:text-red-600"
+                :disabled="admin.saving"
+                @click="removeCourseResource(ref.resource_id)"
               >
-                <span class="font-medium text-slate-800">{{ ref.title }}</span>
-                <span v-if="ref.locator" class="text-slate-400">{{ ref.locator }}</span>
-              </li>
-            </ul>
-
-            <div v-if="admin.resources.length" class="mt-4 space-y-2">
-              <div class="flex flex-wrap gap-2">
-                <select
-                  v-model="bindResourceId"
-                  class="h-9 min-w-[220px] rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs text-slate-600 outline-none focus:border-slate-400 focus:bg-white"
-                >
-                  <option value="">选择一份资料…</option>
-                  <option v-for="resource in admin.resources" :key="resource.id" :value="resource.id">
-                    {{ resource.title }}
-                  </option>
-                </select>
-                <input
-                  v-model="locator"
-                  class="h-9 min-w-[180px] rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs outline-none focus:border-slate-400 focus:bg-white"
-                  placeholder='定位，如 "第 3–11 页"'
-                />
-                <button
-                  type="button"
-                  class="h-9 rounded-md border border-slate-200 px-3 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900 disabled:opacity-60"
-                  :disabled="admin.saving"
-                  @click="submitBind"
-                >
-                  绑定资料
-                </button>
-              </div>
-              <p class="text-[10px] text-slate-400">
-                定位是自由文本：课件写「第 3–11 页」，视频写「00:03:20–00:06:10」。
-              </p>
-            </div>
-            <p v-else class="mt-3 text-[11px] text-slate-400">资源库还没有资料，先去「资源库」上传。</p>
-          </div>
+                解除
+              </button>
+            </li>
+          </ul>
         </div>
       </section>
     </div>
@@ -334,6 +558,92 @@ function exportMarkdown(): void {
           @click="submitAdd"
         >
           {{ adding ? "创建中…" : "创建节点" }}
+        </button>
+      </div>
+    </AppModal>
+
+    <AppModal :open="editOpen" title="编辑节点" @close="editOpen = false">
+      <div class="space-y-4">
+        <label class="block">
+          <span class="mb-1.5 block text-xs font-medium text-slate-600">标题</span>
+          <input
+            v-model="editForm.title"
+            class="h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm outline-none focus:border-slate-400 focus:bg-white"
+          />
+        </label>
+
+        <label class="block">
+          <span class="mb-1.5 block text-xs font-medium text-slate-600">一句话摘要</span>
+          <input
+            v-model="editForm.summary"
+            class="h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm outline-none focus:border-slate-400 focus:bg-white"
+          />
+        </label>
+
+        <div class="flex items-center gap-3">
+          <label class="flex items-center gap-2 text-xs text-slate-600">
+            难度
+            <input
+              v-model.number="editForm.difficulty"
+              type="number"
+              min="1"
+              max="5"
+              class="h-9 w-16 rounded-lg border border-slate-200 bg-slate-50 px-2 text-sm outline-none focus:border-slate-400 focus:bg-white"
+            />
+          </label>
+        </div>
+
+        <label v-if="selectedIsUnit" class="block">
+          <span class="mb-1.5 block text-xs font-medium text-slate-600">正文 Markdown</span>
+          <textarea
+            v-model="editForm.content"
+            rows="8"
+            class="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs leading-5 outline-none focus:border-slate-400 focus:bg-white"
+          />
+        </label>
+
+        <button
+          type="button"
+          class="flex h-10 w-full items-center justify-center rounded-lg bg-slate-900 text-sm font-medium text-white transition hover:bg-slate-800 disabled:opacity-60"
+          :disabled="admin.saving"
+          @click="submitEdit"
+        >
+          {{ admin.saving ? "保存中…" : "保存" }}
+        </button>
+      </div>
+    </AppModal>
+
+    <AppModal :open="generateOpen" title="从资料生成草稿" @close="generateOpen = false">
+      <div class="space-y-4">
+        <p class="text-xs leading-5 text-slate-500">
+          选一份已解析完成的资料，让模型按它草拟「章 → 知识点」。生成结果全部是「待确认」，需要你逐条审阅。
+          课程已有节点时不能生成（先删掉再生成）。
+        </p>
+
+        <label class="block">
+          <span class="mb-1.5 block text-xs font-medium text-slate-600">资料</span>
+          <select
+            v-model="generateResourceId"
+            class="h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm outline-none focus:border-slate-400 focus:bg-white"
+          >
+            <option value="">选择一份资料…</option>
+            <option v-for="resource in admin.resources" :key="resource.id" :value="resource.id">
+              {{ resource.title }}（{{ resource.status === "ready" ? "已解析" : "未就绪" }}）
+            </option>
+          </select>
+        </label>
+
+        <p v-if="hasNodes" class="text-[11px] text-amber-600">
+          当前课程已有节点，生成会被拒绝。
+        </p>
+
+        <button
+          type="button"
+          class="flex h-10 w-full items-center justify-center rounded-lg bg-slate-900 text-sm font-medium text-white transition hover:bg-slate-800 disabled:opacity-60"
+          :disabled="admin.saving || !generateResourceId || hasNodes"
+          @click="submitGenerate"
+        >
+          {{ admin.saving ? "生成中（可能要几十秒）…" : "开始生成" }}
         </button>
       </div>
     </AppModal>

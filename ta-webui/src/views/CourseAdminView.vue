@@ -2,7 +2,7 @@
 import { onMounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 
-import { createCourse, listCourses } from "@/api/course.ts";
+import { createCourse, deleteCourse, listCourses } from "@/api/course.ts";
 import AppModal from "@/components/ui/AppModal.vue";
 import ErrorBanner from "@/components/ui/ErrorBanner.vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
@@ -20,6 +20,26 @@ const error = ref<string | null>(null);
 const createOpen = ref(false);
 const submitting = ref(false);
 const form = reactive({ title: "", description: "" });
+const deleting = ref<string | null>(null);
+
+async function removeCourse(courseId: string): Promise<void> {
+  if (deleting.value !== courseId) {
+    deleting.value = courseId;
+    return;
+  }
+
+  submitting.value = true;
+  error.value = null;
+  try {
+    await deleteCourse(courseId);
+    courses.value = courses.value.filter((course) => course.id !== courseId);
+    deleting.value = null;
+  } catch (cause) {
+    error.value = errorMessage(cause);
+  } finally {
+    submitting.value = false;
+  }
+}
 
 async function load(): Promise<void> {
   loading.value = true;
@@ -125,6 +145,19 @@ onMounted(() => {
             @click="router.push(`/knowledge/${course.id}`)"
           >
             查看知识库
+          </button>
+          <button
+            type="button"
+            class="rounded-md border px-3 py-1.5 text-xs font-medium transition"
+            :class="
+              deleting === course.id
+                ? 'border-red-300 bg-red-50 text-red-600'
+                : 'border-slate-200 text-slate-500 hover:border-red-200 hover:text-red-600'
+            "
+            :disabled="submitting"
+            @click="removeCourse(course.id)"
+          >
+            {{ deleting === course.id ? "确认删除" : "删除" }}
           </button>
         </div>
       </div>

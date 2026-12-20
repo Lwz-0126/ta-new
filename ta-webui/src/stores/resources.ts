@@ -17,12 +17,12 @@ export const useResourcesStore = defineStore("resources", () => {
   const detailLoading = ref(false);
   let detailSeq = 0;
 
-  async function loadAll(): Promise<void> {
+  async function loadAll(query = ""): Promise<void> {
     status.value = "loading";
     error.value = null;
 
     try {
-      items.value = await listResources();
+      items.value = await listResources(query);
       status.value = "ready";
     } catch (cause) {
       error.value = errorMessage(cause, "无法加载资源列表");

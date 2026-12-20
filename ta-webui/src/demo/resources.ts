@@ -1,4 +1,9 @@
-import type { ResourceDetail, ResourceSummary } from "@/types/index.ts";
+import type {
+  DeleteResult,
+  ResourceContent,
+  ResourceDetail,
+  ResourceSummary,
+} from "@/types/index.ts";
 
 export const demoResources: ResourceSummary[] = [
   {
@@ -142,4 +147,26 @@ export function resetDemoResources(): void {
       { ...value, fragments: value.fragments.map((fragment) => ({ ...fragment })) },
     ]),
   );
+}
+
+/** 演示模式下的「解析全文」：用片段拼回一份 Markdown。 */
+export function demoResourceContent(resourceId: string): ResourceContent {
+  const detail = localDetails[resourceId];
+  if (!detail) {
+    throw new Error("没有找到这份材料");
+  }
+  return {
+    id: detail.id,
+    title: detail.title,
+    status: detail.status,
+    parsed_markdown: detail.fragments
+      .map((fragment) => (fragment.locator ? `## ${fragment.locator}\n\n${fragment.text}` : fragment.text))
+      .join("\n\n"),
+  };
+}
+
+export function deleteDemoResource(resourceId: string): DeleteResult {
+  localResources = localResources.filter((item) => item.id !== resourceId);
+  delete localDetails[resourceId];
+  return { deleted: true };
 }

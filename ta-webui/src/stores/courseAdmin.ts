@@ -2,19 +2,29 @@ import { computed, ref } from "vue";
 import { defineStore } from "pinia";
 
 import {
+  bindCourseResource,
   bindNodeResource,
   createNode,
+  deleteNode,
+  generateCourse,
   getCourse,
+  getCourseResources,
   getKnowledgeMarkdown,
   getOutline,
   getUnit,
+  publishCourse,
   reviewNode,
+  unbindCourseResource,
+  unbindNodeResource,
+  updateNode,
 } from "@/api/course.ts";
 import { listResources } from "@/api/resource.ts";
 import type {
   CourseDetail,
   NodeCreate,
   NodeSummary,
+  NodeUpdate,
+  ResourceRef,
   ResourceSummary,
   ReviewStatus,
   UnitDetail,
@@ -57,6 +67,7 @@ export const useCourseAdminStore = defineStore("courseAdmin", () => {
   const selected = ref<NodeSummary | null>(null);
   const unit = ref<UnitDetail | null>(null);
   const resources = ref<ResourceSummary[]>([]);
+  const courseResources = ref<ResourceRef[]>([]);
   const loading = ref(false);
   const saving = ref(false);
   const error = ref<string | null>(null);
@@ -77,15 +88,17 @@ export const useCourseAdminStore = defineStore("courseAdmin", () => {
     error.value = null;
 
     try {
-      const [detail, nodes, items] = await Promise.all([
+      const [detail, nodes, items, linked] = await Promise.all([
         getCourse(courseId),
         getOutline(courseId),
         listResources().catch(() => [] as ResourceSummary[]),
+        getCourseResources(courseId).catch(() => [] as ResourceRef[]),
       ]);
 
       course.value = detail;
       outline.value = nodes;
       resources.value = items;
+      courseResources.value = linked;
 
       const first = nodes[0] ?? null;
       selected.value = first;
@@ -171,6 +184,147 @@ export const useCourseAdminStore = defineStore("courseAdmin", () => {
     }
   }
 
+  async function refreshOutline(courseId: string): Promise<void> {
+    outline.value = await getOutline(courseId);
+    if (selected.value !== null) {
+      const fresh = findNode(outline.value, selected.value.id);
+      selected.value = fresh;
+      if (fresh !== null && isUnitNode(fresh)) {
+        await loadUnit(courseId, fresh.id);
+      } else if (fresh === null) {
+        unit.value = null;
+      }
+    }
+  }
+
+  async function saveNode(
+    courseId: string,
+    nodeId: string,
+    payload: NodeUpdate,
+  ): Promise<boolean> {
+    saving.value = true;
+    error.value = null;
+    try {
+      await updateNode(courseId, nodeId, payload);
+      await refreshOutline(courseId);
+      return true;
+    } catch (cause) {
+      error.value = errorMessage(cause);
+      return false;
+    } finally {
+      saving.value = false;
+    }
+  }
+
+  async function removeNode(courseId: string, nodeId: string): Promise<boolean> {
+    saving.value = true;
+    error.value = null;
+    try {
+      await deleteNode(courseId, nodeId);
+      const wasSelected = selected.value?.id === nodeId;
+      outline.value = await getOutline(courseId);
+      if (wasSelected) {
+        selected.value = outline.value[0] ?? null;
+        unit.value = null;
+        if (selected.value !== null && isUnitNode(selected.value)) {
+          await loadUnit(courseId, selected.value.id);
+        }
+      } else {
+        await refreshOutline(courseId);
+      }
+      return true;
+    } catch (cause) {
+      error.value = errorMessage(cause);
+      return false;
+    } finally {
+      saving.value = false;
+    }
+  }
+
+  async function publish(courseId: string): Promise<boolean> {
+    saving.value = true;
+    error.value = null;
+    try {
+      await publishCourse(courseId);
+      course.value = await getCourse(courseId);
+      return true;
+    } catch (cause) {
+      error.value = errorMessage(cause);
+      return false;
+    } finally {
+      saving.value = false;
+    }
+  }
+
+  async function generate(courseId: string, resourceId: string): Promise<boolean> {
+    saving.value = true;
+    error.value = null;
+    try {
+      await generateCourse(courseId, resourceId);
+      outline.value = await getOutline(courseId);
+      selected.value = outline.value[0] ?? null;
+      unit.value = null;
+      if (selected.value !== null && isUnitNode(selected.value)) {
+        await loadUnit(courseId, selected.value.id);
+      }
+      return true;
+    } catch (cause) {
+      error.value = errorMessage(cause);
+      return false;
+    } finally {
+      saving.value = false;
+    }
+  }
+
+  async function removeResourceLink(
+    courseId: string,
+    nodeId: string,
+    resourceId: string,
+  ): Promise<boolean> {
+    saving.value = true;
+    error.value = null;
+    try {
+      await unbindNodeResource(courseId, nodeId, resourceId);
+      await loadUnit(courseId, nodeId);
+      return true;
+    } catch (cause) {
+      error.value = errorMessage(cause);
+      return false;
+    } finally {
+      saving.value = false;
+    }
+  }
+
+  async function bindCourseLink(courseId: string, resourceId: string): Promise<boolean> {
+    saving.value = true;
+    error.value = null;
+    try {
+      await bindCourseResource(courseId, resourceId);
+      courseResources.value = await getCourseResources(courseId);
+      return true;
+    } catch (cause) {
+      error.value = errorMessage(cause);
+      return false;
+    } finally {
+      saving.value = false;
+    }
+  }
+
+  async function removeCourseLink(courseId: string, resourceId: string): Promise<boolean> {
+    saving.value = true;
+    error.value = null;
+    try {
+      await unbindCourseResource(courseId, resourceId);
+      courseResources.value = await getCourseResources(courseId);
+      return true;
+    } catch (cause) {
+      error.value = errorMessage(cause);
+      return false;
+    } finally {
+      saving.value = false;
+    }
+  }
+
   async function exportMarkdown(courseId: string): Promise<void> {
     try {
       const markdown = await getKnowledgeMarkdown(courseId);
@@ -192,6 +346,7 @@ export const useCourseAdminStore = defineStore("courseAdmin", () => {
     selected,
     unit,
     resources,
+    courseResources,
     loading,
     saving,
     error,
@@ -202,6 +357,13 @@ export const useCourseAdminStore = defineStore("courseAdmin", () => {
     toggleReview,
     addNode,
     bindResource,
+    saveNode,
+    removeNode,
+    publish,
+    generate,
+    removeResourceLink,
+    bindCourseLink,
+    removeCourseLink,
     exportMarkdown,
   };
 });

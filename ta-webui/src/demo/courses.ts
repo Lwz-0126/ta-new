@@ -5,9 +5,11 @@ import type {
   CoursePublic,
   CourseSummary,
   CourseTreeNode,
+  DeleteResult,
   NodeCreate,
   NodeDetail,
   NodeSummary,
+  NodeUpdate,
   ResourceRef,
   ReviewStatus,
 } from "@/types/index.ts";
@@ -124,6 +126,7 @@ const nodeDifficulty = new Map<string, number>();
 const nodeContent = new Map<string, string>();
 const nodePrerequisites = new Map<string, string>();
 const nodeResources = new Map<string, ResourceRef[]>();
+const courseResources = new Map<string, ResourceRef[]>();
 
 function findNode(nodes: CourseTreeNode[], nodeId: string): CourseTreeNode | null {
   for (const node of nodes) {
@@ -299,10 +302,150 @@ export function bindDemoNodeResource(
 
 export function bindDemoCourseResource(courseId: string, resourceId: string): BindResult {
   detailOf(courseId);
-  if (!demoResources.some((item) => item.id === resourceId)) {
+  const resource = demoResources.find((item) => item.id === resourceId);
+  if (!resource) {
     throw new Error("没有找到这份材料");
   }
+  const existing = courseResources.get(courseId) ?? [];
+  if (!existing.some((item) => item.resource_id === resourceId)) {
+    courseResources.set(courseId, [
+      ...existing,
+      { resource_id: resource.id, title: resource.title, type: resource.type, locator: null },
+    ]);
+  }
   return { bound: true };
+}
+
+export function unbindDemoCourseResource(courseId: string, resourceId: string): DeleteResult {
+  detailOf(courseId);
+  courseResources.set(
+    courseId,
+    (courseResources.get(courseId) ?? []).filter((item) => item.resource_id !== resourceId),
+  );
+  return { deleted: true };
+}
+
+export function demoCourseResources(courseId: string): ResourceRef[] {
+  detailOf(courseId);
+  return (courseResources.get(courseId) ?? []).map((item) => ({ ...item }));
+}
+
+export function unbindDemoNodeResource(
+  courseId: string,
+  nodeId: string,
+  resourceId: string,
+): DeleteResult {
+  detailOf(courseId);
+  nodeResources.set(
+    nodeId,
+    (nodeResources.get(nodeId) ?? []).filter((item) => item.resource_id !== resourceId),
+  );
+  return { deleted: true };
+}
+
+function subtreeIds(node: CourseTreeNode): string[] {
+  return [node.id, ...node.children.flatMap(subtreeIds)];
+}
+
+function countLeaves(nodes: CourseTreeNode[]): number {
+  return nodes.reduce(
+    (total, node) => total + (node.children.length > 0 ? countLeaves(node.children) : 1),
+    0,
+  );
+}
+
+export function deleteDemoNode(courseId: string, nodeId: string): DeleteResult {
+  const detail = detailOf(courseId);
+  const target = findNode(detail.tree, nodeId);
+  if (!target) {
+    throw new Error("没有找到这个知识点");
+  }
+  const removed = new Set(subtreeIds(target));
+  const prune = (nodes: CourseTreeNode[]): CourseTreeNode[] =>
+    nodes
+      .filter((node) => !removed.has(node.id))
+      .map((node) => ({ ...node, children: prune(node.children) }));
+  detail.tree = prune(detail.tree);
+
+  for (const [id, value] of nodePrerequisites) {
+    if (removed.has(id)) {
+      nodePrerequisites.delete(id);
+      continue;
+    }
+    const kept = value
+      .split(",")
+      .map((item) => item.trim())
+      .filter((item) => item && !removed.has(item));
+    nodePrerequisites.set(id, kept.join(","));
+  }
+  for (const id of removed) {
+    reviewState.delete(id);
+    nodeSummary.delete(id);
+    nodeDifficulty.delete(id);
+    nodeContent.delete(id);
+    nodeResources.delete(id);
+  }
+
+  const summary = localCourses.find((course) => course.id === courseId);
+  if (summary) {
+    summary.unit_count = countLeaves(detail.tree);
+  }
+  return { deleted: true };
+}
+
+export function updateDemoNode(courseId: string, nodeId: string, data: NodeUpdate): NodeDetail {
+  const detail = detailOf(courseId);
+  const node = findNode(detail.tree, nodeId);
+  if (!node) {
+    throw new Error("没有找到这个知识点");
+  }
+  if (data.title !== undefined) {
+    node.title = data.title;
+  }
+  if (data.summary !== undefined) {
+    nodeSummary.set(nodeId, data.summary);
+  }
+  if (data.difficulty !== undefined) {
+    nodeDifficulty.set(nodeId, data.difficulty);
+  }
+  if (data.content_md !== undefined) {
+    nodeContent.set(nodeId, data.content_md);
+  }
+  if (data.prerequisites !== undefined) {
+    nodePrerequisites.set(nodeId, data.prerequisites);
+  }
+  return buildNodeDetail(courseId, nodeId);
+}
+
+export function deleteDemoCourse(courseId: string): DeleteResult {
+  detailOf(courseId);
+  localCourses = localCourses.filter((course) => course.id !== courseId);
+  delete localDetails[courseId];
+  courseResources.delete(courseId);
+  return { deleted: true };
+}
+
+export function publishDemoCourse(courseId: string): CoursePublic {
+  const detail = detailOf(courseId);
+  const nodes: CourseTreeNode[] = [];
+  const walk = (items: CourseTreeNode[]): void => {
+    for (const node of items) {
+      nodes.push(node);
+      walk(node.children);
+    }
+  };
+  walk(detail.tree);
+
+  const pending = nodes.filter((node) => (reviewState.get(node.id) ?? "draft") !== "approved");
+  if (pending.length > 0) {
+    throw new Error(`还有 ${pending.length} 条知识未确认，确认完再发布`);
+  }
+  detail.status = "published";
+  const summary = localCourses.find((course) => course.id === courseId);
+  if (summary) {
+    summary.status = "published";
+  }
+  return { id: detail.id, title: detail.title, description: detail.description, status: detail.status };
 }
 
 export function demoNodeResources(nodeId: string): ResourceRef[] {
