@@ -8,13 +8,13 @@
 `count_resource_usages`，那里用函数内 import，不会成环。
 """
 
-from collections import defaultdict
 from collections.abc import Iterable
 
+from sqlalchemy import delete, or_
 from sqlmodel import Session, select
 
 from core.errors import ServiceError
-from modules.course import markdown
+from modules.course import generator, markdown
 from modules.course.models import (
     Course,
     CourseResource,
@@ -31,6 +31,7 @@ from modules.course.schemas import (
     NodeCreate,
     NodeDetail,
     NodeSummary,
+    NodeUpdate,
     ResourceRef,
     UnitDetail,
 )
@@ -57,6 +58,21 @@ class InvalidParentNode(ServiceError):
     default_detail = "父节点不属于这门课程"
 
 
+class CourseNotReady(ServiceError):
+    code = "COURSE_NOT_READY"
+    default_detail = "还有知识未确认，确认完再发布"
+
+
+class CourseNotEmpty(ServiceError):
+    code = "COURSE_NOT_EMPTY"
+    default_detail = "课程已有知识树，先清空再生成"
+
+
+class ResourceNotReady(ServiceError):
+    code = "RESOURCE_NOT_READY"
+    default_detail = "资料还没有解析完成，稍后再试"
+
+
 # ── 小工具 ────────────────────────────────────────────────────────────
 def to_id(value: str | None) -> int | None:
     """接口里的 id 是字符串，数据库里是 int；空串一律当 None。"""
@@ -74,12 +90,8 @@ def parse_id_list(value: str) -> list[int]:
 
 
 def _children_map(nodes: Iterable[KnowledgeNode]) -> dict[int | None, list[KnowledgeNode]]:
-    grouped: dict[int | None, list[KnowledgeNode]] = defaultdict(list)
-    for node in nodes:
-        grouped[node.parent_id].append(node)
-    for bucket in grouped.values():
-        bucket.sort(key=lambda item: (item.order_index, item.id or 0))
-    return grouped
+    """按 parent_id 分组（复用 markdown._group，避免两份实现漂移）。"""
+    return markdown._group(nodes)
 
 
 # ── 课程 ──────────────────────────────────────────────────────────────
@@ -103,10 +115,25 @@ def get_owned_course(session: Session, course_id: int, owner_id: int) -> Course:
     return course
 
 
-def list_courses(session: Session, owner_id: int) -> list[Course]:
-    statement = (
-        select(Course).where(Course.owner_id == owner_id).order_by(Course.created_at.desc())
-    )
+def list_courses(
+    session: Session,
+    owner_id: int,
+    q: str = "",
+    offset: int = 0,
+    limit: int | None = None,
+) -> list[Course]:
+    """列出我的课程（新到旧）；`q` 按标题/简介过滤，可传 offset/limit 分页。"""
+    statement = select(Course).where(Course.owner_id == owner_id)
+    keyword = q.strip()
+    if keyword:
+        statement = statement.where(
+            or_(Course.title.contains(keyword), Course.description.contains(keyword))
+        )
+    statement = statement.order_by(Course.created_at.desc())
+    if offset:
+        statement = statement.offset(offset)
+    if limit is not None:
+        statement = statement.limit(limit)
     return list(session.exec(statement).all())
 
 
@@ -257,6 +284,107 @@ def set_review(
     return node
 
 
+def update_node(
+    session: Session,
+    course_id: int,
+    node_id: int,
+    owner_id: int,
+    data: NodeUpdate,
+) -> KnowledgeNode:
+    """审阅时修正节点内容：只更新请求里给出的字段。"""
+    get_owned_course(session, course_id, owner_id)
+    node = get_node(session, course_id, node_id)
+
+    if data.title is not None:
+        node.title = data.title.strip()
+    if data.summary is not None:
+        node.summary = data.summary
+    if data.content_md is not None:
+        node.content_md = data.content_md
+    if data.difficulty is not None:
+        node.difficulty = data.difficulty
+    if data.prerequisites is not None:
+        node.prerequisites = data.prerequisites.strip()
+    if data.order_index is not None:
+        node.order_index = data.order_index
+    if data.source_resource_id is not None:
+        source_id = to_id(data.source_resource_id)
+        if source_id is not None:
+            resource_service.get_owned_resource(session, source_id, owner_id)
+        node.source_resource_id = source_id
+
+    session.add(node)
+    session.commit()
+    session.refresh(node)
+    return node
+
+
+def publish_course(session: Session, course_id: int, owner_id: int) -> Course:
+    """发布课程：必须所有节点都已确认，否则拒绝并说明还差几条。"""
+    course = get_owned_course(session, course_id, owner_id)
+    nodes = list_nodes(session, course_id)
+    pending = [node for node in nodes if node.review_status != ReviewStatus.APPROVED.value]
+    if pending:
+        raise CourseNotReady(f"还有 {len(pending)} 条知识未确认，确认完再发布")
+
+    course.status = CourseStatus.PUBLISHED.value
+    session.add(course)
+    session.commit()
+    session.refresh(course)
+    return course
+
+
+async def generate_from_resource(
+    session: Session, course_id: int, owner_id: int, resource_id: str
+) -> Course:
+    """用一份已解析资料让模型草拟知识树（全部 draft，人工逐条确认后才可发布）。"""
+    course = get_owned_course(session, course_id, owner_id)
+    if list_nodes(session, course_id):
+        raise CourseNotEmpty()
+
+    rid = to_id(resource_id)
+    resource = resource_service.get_owned_resource(session, rid or 0, owner_id)
+    if resource.status != "ready" or not resource.parsed_markdown.strip():
+        raise ResourceNotReady()
+
+    draft = await generator.generate_tree(resource.parsed_markdown, title=resource.title)
+    if not draft.chapters:
+        raise generator.GenerationFailed("模型没有生成任何章节")
+
+    for chapter_index, chapter_data in enumerate(draft.chapters):
+        chapter = KnowledgeNode(
+            course_id=course_id,
+            parent_id=None,
+            order_index=chapter_index,
+            title=chapter_data.title.strip() or "未命名章节",
+            summary=chapter_data.summary.strip(),
+            difficulty=2,
+            source_resource_id=resource.id,
+            review_status=ReviewStatus.DRAFT.value,
+        )
+        session.add(chapter)
+        session.flush()
+
+        for unit_index, unit_data in enumerate(chapter_data.units):
+            session.add(
+                KnowledgeNode(
+                    course_id=course_id,
+                    parent_id=chapter.id,
+                    order_index=unit_index,
+                    title=unit_data.title.strip() or "未命名知识点",
+                    summary=unit_data.summary.strip(),
+                    content_md=unit_data.content_md,
+                    difficulty=2,
+                    source_resource_id=resource.id,
+                    review_status=ReviewStatus.DRAFT.value,
+                )
+            )
+
+    session.commit()
+    session.refresh(course)
+    return course
+
+
 def set_prerequisites(
     session: Session, course_id: int, node_id: int, ids: list[int]
 ) -> KnowledgeNode:
@@ -374,6 +502,93 @@ def bind_node_resource(
     session.commit()
 
 
+def _subtree_ids(nodes: list[KnowledgeNode], root_id: int) -> set[int]:
+    """root_id 以及它全部后代节点的 id。"""
+    wanted = {root_id}
+    changed = True
+    while changed:
+        changed = False
+        for node in nodes:
+            if node.id is not None and node.parent_id in wanted and node.id not in wanted:
+                wanted.add(node.id)
+                changed = True
+    return wanted
+
+
+def _prune_prerequisites(
+    session: Session, nodes: list[KnowledgeNode], removed: set[int]
+) -> None:
+    """把被删除节点的 id 从其它节点的先修字符串里摘掉，避免留下悬空 id。"""
+    for node in nodes:
+        if node.id in removed or not node.prerequisites:
+            continue
+        current = parse_id_list(node.prerequisites)
+        kept = [item for item in current if item not in removed]
+        if len(kept) == len(current):
+            continue
+        node.prerequisites = ",".join(str(item) for item in kept)
+        session.add(node)
+
+
+def delete_node(session: Session, course_id: int, node_id: int, owner_id: int) -> None:
+    """删除一个节点及其整棵子树，同时清理资料引用和别人的先修字符串。"""
+    get_owned_course(session, course_id, owner_id)
+    get_node(session, course_id, node_id)
+
+    nodes = list_nodes(session, course_id)
+    removed = _subtree_ids(nodes, node_id)
+
+    session.execute(delete(NodeResource).where(NodeResource.node_id.in_(list(removed))))
+    _prune_prerequisites(session, nodes, removed)
+
+    # 批量 DELETE 一次删整棵子树：模型没有定义 relationship，逐条 session.delete
+    # 无法保证「先删子节点再删父节点」，在开启外键时会违反自引用约束。
+    session.execute(delete(KnowledgeNode).where(KnowledgeNode.id.in_(list(removed))))
+    session.commit()
+
+
+def delete_course(session: Session, course_id: int, owner_id: int) -> None:
+    """删除整门课：节点 + 知识点引用 + 课程绑定。"""
+    course = get_owned_course(session, course_id, owner_id)
+    nodes = list_nodes(session, course_id)
+
+    ids = [node.id for node in nodes if node.id is not None]
+    if ids:
+        session.execute(delete(NodeResource).where(NodeResource.node_id.in_(ids)))
+    session.execute(delete(CourseResource).where(CourseResource.course_id == course_id))
+    # 先删节点、再删课程：外键开启时顺序必须是这个。
+    session.execute(delete(KnowledgeNode).where(KnowledgeNode.course_id == course_id))
+    session.delete(course)
+    session.commit()
+
+
+def unbind_course_resource(
+    session: Session, course_id: int, resource_id: int, owner_id: int
+) -> None:
+    """解除课程级绑定（没有绑定也当成功，接口幂等）。"""
+    get_owned_course(session, course_id, owner_id)
+    link = session.get(CourseResource, (course_id, resource_id))
+    if link is not None:
+        session.delete(link)
+        session.commit()
+
+
+def unbind_node_resource(
+    session: Session,
+    course_id: int,
+    node_id: int,
+    resource_id: int,
+    owner_id: int,
+) -> None:
+    """解除知识点对某份资料的引用（没有也当成功）。"""
+    get_owned_course(session, course_id, owner_id)
+    get_node(session, course_id, node_id)
+    link = session.get(NodeResource, (node_id, resource_id))
+    if link is not None:
+        session.delete(link)
+        session.commit()
+
+
 def count_resource_usages(session: Session, resource_id: int) -> int:
     """有多少处（课程绑定 / 知识点引用）指向这份资料。资源模块删除前会调它。"""
     node_links = session.exec(
@@ -386,6 +601,20 @@ def count_resource_usages(session: Session, resource_id: int) -> int:
         select(KnowledgeNode).where(KnowledgeNode.source_resource_id == resource_id)
     ).all()
     return len(node_links) + len(course_links) + len(source_nodes)
+
+
+def course_resources(session: Session, course_id: int, owner_id: int) -> list[ResourceRef]:
+    """课程级绑定的资料列表（不带定位）。"""
+    get_owned_course(session, course_id, owner_id)
+    links = session.exec(
+        select(CourseResource).where(CourseResource.course_id == course_id)
+    ).all()
+    refs: list[ResourceRef] = []
+    for link in links:
+        resource = resource_service.get(session, link.resource_id)
+        if resource is not None:
+            refs.append(_resource_ref(resource, ""))
+    return refs
 
 
 # ── 两种文本视图 ──────────────────────────────────────────────────────

@@ -13,11 +13,12 @@
 from pathlib import Path
 from uuid import uuid4
 
+from sqlalchemy import delete, or_
 from sqlmodel import Session, select
 
 from core.config import settings
 from core.errors import ServiceError
-from modules.resource.models import ParseStatus, Resource, ResourceType
+from modules.resource.models import ParseStatus, Resource, ResourceFragment, ResourceType
 from modules.resource.parsers import PARSERS, VIDEO_EXTENSIONS, fragmentize, guess_genre
 from modules.resource.schemas import Fragment, ResourceDetail, ResourceSummary
 
@@ -75,8 +76,14 @@ def create_resource(
     filename: str,
     title: str,
     data: bytes,
+    parse_now: bool = True,
 ) -> Resource:
-    """校验 -> 落盘 -> 建记录 -> 解析。解析失败也保留记录和文件，方便排查与重试。"""
+    """校验 -> 落盘 -> 建记录 -> 解析。
+
+    `parse_now=False` 时只落盘建记录、状态停在 `parsing`，由后台任务调用
+    `parse_resource_by_id` 解析（上传接口用这个模式，避免长请求超时）。
+    解析失败也保留记录和文件，方便排查与重试。
+    """
     ext = _resolve_ext(filename)
     if not data:
         raise EmptyFile()
@@ -111,21 +118,73 @@ def create_resource(
         session.refresh(resource)
         return resource
 
+    if not parse_now:
+        return resource
+
     return parse_resource(session, resource)
 
 
+def parse_resource_by_id(resource_id: int, bind=None) -> None:
+    """后台任务入口：用独立 Session 解析，避免请求会话已经关闭。
+
+    `bind` 由上传接口传入当前 Session 的 engine（测试里被替换成临时库；
+    生产里就是全局 engine），不传则退回 core.database 的 engine。
+    只处理仍在 `parsing` 的记录（视频会停在 `imported`，直接跳过）。
+    """
+    from core.database import enging
+
+    target = bind if bind is not None else enging
+    with Session(target) as session:
+        resource = session.get(Resource, resource_id)
+        if resource is None or resource.status != ParseStatus.PARSING.value:
+            return
+        parse_resource(session, resource)
+
+
+def _replace_fragments(session: Session, resource: Resource, markdown: str) -> None:
+    """整批重写片段表：先删旧片段，再按 `## ` 切片插入。markdown 为空表示清空。"""
+    if resource.id is None:
+        return
+
+    session.execute(delete(ResourceFragment).where(ResourceFragment.resource_id == resource.id))
+    if not markdown:
+        return
+
+    for index, (locator, text) in enumerate(fragmentize(markdown), start=1):
+        session.add(
+            ResourceFragment(
+                resource_id=resource.id,
+                order_index=index,
+                locator=locator,
+                text=text,
+                genre=guess_genre(text),
+            )
+        )
+
+
+def _load_fragments(session: Session, resource: Resource) -> list[ResourceFragment]:
+    statement = (
+        select(ResourceFragment)
+        .where(ResourceFragment.resource_id == resource.id)
+        .order_by(ResourceFragment.order_index, ResourceFragment.id)
+    )
+    return list(session.exec(statement).all())
+
+
 def parse_resource(session: Session, resource: Resource) -> Resource:
-    """同步解析。P0 会改成后台任务：上传先返回 `parsing`，解析完再更新状态。"""
+    """解析一份资料并写入片段表。上传接口在后台任务里调用它，seed 脚本则同步调用。"""
     path = storage_root() / resource.storage_path
     try:
         markdown = PARSERS[resource.file_ext](path)
     except Exception as exc:  # 解析失败保留原文件，方便排查与重试
         resource.status = ParseStatus.FAILED.value
         resource.error_message = f"解析失败：{exc}"[:500]
+        _replace_fragments(session, resource, "")  # 旧片段不可信，清掉
     else:
         resource.status = ParseStatus.READY.value
         resource.parsed_markdown = markdown
         resource.error_message = None
+        _replace_fragments(session, resource, markdown)
 
     session.add(resource)
     session.commit()
@@ -147,12 +206,29 @@ def get_owned_resource(session: Session, resource_id: int, owner_id: int) -> Res
     return resource
 
 
-def list_owned(session: Session, owner_id: int) -> list[Resource]:
-    statement = (
-        select(Resource)
-        .where(Resource.owner_id == owner_id)
-        .order_by(Resource.created_at.desc())
-    )
+def list_owned(
+    session: Session,
+    owner_id: int,
+    q: str = "",
+    offset: int = 0,
+    limit: int | None = None,
+) -> list[Resource]:
+    """列出我的资料（新到旧）。`q` 按标题/文件名/解析正文做包含匹配；可传 offset/limit 分页。"""
+    statement = select(Resource).where(Resource.owner_id == owner_id)
+    keyword = q.strip()
+    if keyword:
+        statement = statement.where(
+            or_(
+                Resource.title.contains(keyword),
+                Resource.filename.contains(keyword),
+                Resource.parsed_markdown.contains(keyword),
+            )
+        )
+    statement = statement.order_by(Resource.created_at.desc())
+    if offset:
+        statement = statement.offset(offset)
+    if limit is not None:
+        statement = statement.limit(limit)
     return list(session.exec(statement).all())
 
 
@@ -161,23 +237,44 @@ def build_summary(resource: Resource) -> ResourceSummary:
     return ResourceSummary.model_validate(resource)
 
 
-def build_detail(resource: Resource) -> ResourceDetail:
-    """把解析出的 Markdown 按定位标记切成片段。
+def build_detail(session: Session, resource: Resource) -> ResourceDetail:
+    """组装详情；片段优先取 `ResourceFragment` 表（稳定 id）。
 
-    切片在读取时完成，所以 fragment id 由「资源 id + 序号」拼出来，同一份资料多次读取结果一致。
-    P2 会把这层换成 `ResourceFragment` 表，让引用 id 真正稳定可存。
+    建表前解析过的存量资源没有片段行，读取时懒补一次并落库；补写失败（如只读库）
+    就退化为当场切片，接口照样可用。
     """
-    fragments = [
-        Fragment(
-            id=f"{resource.id}-{index}",
-            text=text,
-            locator=locator or None,
-            genre=guess_genre(text),
-        )
-        for index, (locator, text) in enumerate(
-            fragmentize(resource.parsed_markdown), start=1
-        )
-    ]
+    rows = _load_fragments(session, resource)
+    if not rows and resource.parsed_markdown:
+        try:
+            _replace_fragments(session, resource, resource.parsed_markdown)
+            session.commit()
+            rows = _load_fragments(session, resource)
+        except Exception:  # noqa: BLE001 - 补写失败不影响读取
+            session.rollback()
+
+    if rows:
+        fragments = [
+            Fragment(
+                id=str(row.id),
+                text=row.text,
+                locator=row.locator or None,
+                genre=row.genre,  # type: ignore[arg-type]
+            )
+            for row in rows
+        ]
+    else:
+        fragments = [
+            Fragment(
+                id=f"{resource.id}-{index}",
+                text=text,
+                locator=locator or None,
+                genre=guess_genre(text),
+            )
+            for index, (locator, text) in enumerate(
+                fragmentize(resource.parsed_markdown), start=1
+            )
+        ]
+
     return ResourceDetail(
         id=str(resource.id),
         title=resource.title,
@@ -192,7 +289,8 @@ def build_detail(resource: Resource) -> ResourceDetail:
 
 # ── 删除 ──────────────────────────────────────────────────────────────
 def delete_resource(session: Session, resource: Resource) -> None:
-    """删库 + 删磁盘文件。有引用时调用方应先拦下（见 router）。"""
+    """删库（含片段）+ 删磁盘文件。有引用时调用方应先拦下（见 router）。"""
+    session.execute(delete(ResourceFragment).where(ResourceFragment.resource_id == resource.id))
     (storage_root() / resource.storage_path).unlink(missing_ok=True)
     session.delete(resource)
     session.commit()

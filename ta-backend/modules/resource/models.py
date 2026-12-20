@@ -45,3 +45,18 @@ class Resource(SQLModel, table=True):
     parsed_markdown: str = ""
     error_message: str | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class ResourceFragment(SQLModel, table=True):
+    """解析后的稳定片段。
+
+    解析成功时整批重写（先删后插），接口里的片段 id 直接用这里的自增主键：
+    只要没有重新解析，同一个片段的 id 就不会变，知识点/引用可以放心存。
+    """
+
+    id: int | None = Field(default=None, primary_key=True)
+    resource_id: int = Field(foreign_key="resource.id", index=True)
+    order_index: int = 0
+    locator: str = ""
+    text: str = ""
+    genre: str = "讲解"

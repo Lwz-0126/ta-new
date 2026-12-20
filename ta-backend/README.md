@@ -99,8 +99,8 @@ scripts/                 开发期工具脚本，应用运行时不导入
 | POST | `/agent/sessions/{id}/messages/stream` | 发送消息（SSE 流式），逐字输出并落库 |
 | GET | `/agent/tools` | 已注册工具清单 |
 | GET | `/agent/prompts` | 提示词版本清单 |
-| GET | `/resources` | 资料列表（当前用户） |
-| POST | `/resources` | 上传资料（multipart：`file` + 可选 `title`） |
+| GET | `/resources` | 资料列表（当前用户，支持 `q` / `offset` / `limit`） |
+| POST | `/resources` | 上传资料（multipart：`file` + 可选 `title`）；解析在后台进行，先返回 `parsing` |
 | GET | `/resources/{id}` | 资料详情：解析片段（页码 / 时间轴） |
 | GET | `/resources/{id}/content` | 解析出的完整 Markdown（给 Agent） |
 | DELETE | `/resources/{id}` | 删除资料（仍被引用时返回 `RESOURCE_IN_USE`） |
@@ -109,9 +109,17 @@ scripts/                 开发期工具脚本，应用运行时不导入
 | GET | `/courses/{id}` | 课程详情：整棵知识树（章 -> 单元） |
 | GET | `/courses/{id}/units/{unit_id}` | 单元详情：正文 + 先修 / 后继 + 引用资料 |
 | POST | `/courses/{id}/nodes` | 新增章或知识点 |
+| PATCH | `/courses/{id}/nodes/{node_id}` | 编辑节点（标题/摘要/正文/难度/先修） |
 | PATCH | `/courses/{id}/nodes/{node_id}/review` | 审阅：draft / approved |
+| POST | `/courses/{id}/generate` | 用一份已解析资料让模型生成知识树草稿（全部 draft） |
+| POST | `/courses/{id}/publish` | 发布课程：所有节点确认后才允许 |
 | POST | `/courses/{id}/resources/{rid}` | 课程绑定资料 |
+| GET | `/courses/{id}/resources` | 课程级绑定的资料列表 |
+| DELETE | `/courses/{id}/resources/{rid}` | 解除课程级绑定 |
 | POST | `/courses/{id}/nodes/{nid}/resources/{rid}?locator=` | 知识点引用资料并记录定位 |
+| DELETE | `/courses/{id}/nodes/{nid}/resources/{rid}` | 解除知识点引用 |
+| DELETE | `/courses/{id}/nodes/{nid}` | 删除节点及其子树（清理引用与别人的先修） |
+| DELETE | `/courses/{id}` | 删除整门课（节点 + 引用 + 课程绑定） |
 | GET | `/courses/{id}/outline` | L1/L2 大纲树（不含正文，给 Agent 省 Token） |
 | GET | `/courses/{id}/knowledge.md` | 渐进式披露的审阅视图（总览 + `<details>` 折叠正文） |
 

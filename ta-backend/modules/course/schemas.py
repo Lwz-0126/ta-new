@@ -69,6 +69,24 @@ class NodeCreate(BaseModel):
     source_resource_id: IdStr | None = None
 
 
+class NodeUpdate(BaseModel):
+    """审阅时修正节点：只更新请求里给出的字段（None 表示不改）。"""
+
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    summary: str | None = None
+    content_md: str | None = None
+    difficulty: int | None = Field(default=None, ge=1, le=5)
+    prerequisites: str | None = None
+    order_index: int | None = None
+    source_resource_id: IdStr | None = None
+
+
+class NodeGenerateRequest(BaseModel):
+    """从一份已解析资料生成知识树草稿。"""
+
+    resource_id: IdStr
+
+
 class NodeReviewUpdate(BaseModel):
     review_status: ReviewStatus
 
@@ -113,3 +131,7 @@ class UnitDetail(BaseModel):
 
 class BindResult(BaseModel):
     bound: bool = True
+
+
+class DeleteResult(BaseModel):
+    deleted: bool = True

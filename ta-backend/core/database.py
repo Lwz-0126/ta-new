@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from typing import Annotated
 
 from fastapi import Depends
+from sqlalchemy import event
 from sqlmodel import Session, SQLModel, create_engine
 
 from core.config import settings
@@ -17,6 +18,19 @@ _connect_args = (
     {"check_same_thread": False} if settings.database_url.startswith("sqlite") else {}
 )
 enging = create_engine(url=settings.database_url, connect_args=_connect_args)
+
+if settings.database_url.startswith("sqlite"):
+
+    @event.listens_for(enging, "connect")
+    def _sqlite_foreign_keys_on(dbapi_connection, connection_record) -> None:  # noqa: ARG001
+        """SQLite 默认不校验外键；打开后悬空引用会在数据库层直接报错。
+
+        级联删除已在 service 里手动处理（SQLite 的 ON DELETE 需要重建表），
+        这里只负责「不让坏数据写进来」。
+        """
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
 
 
 def init_db() -> None:

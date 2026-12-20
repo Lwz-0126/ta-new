@@ -7,6 +7,7 @@
 - 切片（`fragmentize`）只认 `## ` 这种二级标题，所以不同来源的文本能用同一套逻辑变成片段。
 """
 
+import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -45,17 +46,67 @@ def _parse_pdf(path: Path) -> str:
     return "\n\n".join(pages)
 
 
+_PAGE_NUMBER_PATTERNS = (
+    re.compile(r"^[-—–]?\s*\d+\s*[-—–]?$"),
+    re.compile(r"^第\s*\d+\s*页$"),
+)
+
+
+def _looks_like_page_number(text: str, page_index: int) -> bool:
+    """页码/页脚数字不是正文：文本框里只有数字（或「第 N 页」）就丢掉。"""
+    compact = text.strip()
+    if compact == str(page_index):
+        return True
+    return any(pattern.match(compact) for pattern in _PAGE_NUMBER_PATTERNS)
+
+
+def _shape_position(shape: object) -> tuple[int, int]:
+    """按「从上到下、从左到右」的阅读顺序排形状；取不到位置就排最后。"""
+    top = getattr(shape, "top", None)
+    left = getattr(shape, "left", None)
+    return (
+        top if isinstance(top, int) else 10**12,
+        left if isinstance(left, int) else 10**12,
+    )
+
+
+def _shape_text(shape: object) -> str:
+    """提取一个形状里的文字：表格按行拼成 `a | b`，组合形状递归。"""
+    if getattr(shape, "has_table", False):
+        rows: list[str] = []
+        for row in shape.table.rows:  # type: ignore[attr-defined]
+            cells = [cell.text.strip() for cell in row.cells]
+            if any(cells):
+                rows.append(" | ".join(cells))
+        return "\n".join(rows)
+
+    children = getattr(shape, "shapes", None)
+    if children is not None:  # 组合形状：先把子形状按位置排好再拼
+        texts = [
+            _shape_text(child).strip()
+            for child in sorted(children, key=_shape_position)
+        ]
+        return "\n".join(text for text in texts if text)
+
+    if not getattr(shape, "has_text_frame", False):
+        return ""
+    frame = getattr(shape, "text_frame", None)
+    if frame is None:
+        return ""
+    paragraphs = [paragraph.text.strip() for paragraph in frame.paragraphs]
+    return "\n".join(text for text in paragraphs if text)
+
+
 def _parse_pptx(path: Path) -> str:
+    """按页抽文字：按位置排序、跳过页码、支持表格与组合形状。"""
     slides: list[str] = []
     for index, slide in enumerate(Presentation(str(path)).slides, start=1):
         lines: list[str] = []
-        for shape in slide.shapes:
-            if not getattr(shape, "has_text_frame", False):
+        for shape in sorted(slide.shapes, key=_shape_position):
+            text = _shape_text(shape).strip()
+            if not text or _looks_like_page_number(text, index):
                 continue
-            frame = getattr(shape, "text_frame", None)
-            text = (frame.text if frame is not None else "").strip()
-            if text:
-                lines.append(text)
+            lines.append(text)
         if lines:
             slides.append(f"{SECTION_PREFIX}第 {index} 页\n\n" + "\n".join(lines))
     return "\n\n".join(slides)
@@ -121,8 +172,12 @@ def fragmentize(markdown: str) -> list[tuple[str, str]]:
 
 
 def guess_genre(text: str) -> str:
-    """按关键词猜体裁。MVP 用启发式即可，P2 接上 LLM 后再换成真正的分类。"""
-    if any(word in text for word in ("习题", "练习", "作业", "答案")):
+    """按关键词猜体裁。MVP 用启发式即可，P2 接上 LLM 后再换成真正的分类。
+
+    「答案」不再单独算习题 —— 讲解里常出现「答案是 O(log n)」，误判太多；
+    只有明确出现「习题 / 练习 / 作业」才归为习题。
+    """
+    if any(word in text for word in ("习题", "练习", "作业")):
         return "习题"
     if any(word in text for word in ("例题", "例：", "例:", "求解", "证明")):
         return "例题"

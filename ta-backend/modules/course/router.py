@@ -22,10 +22,14 @@ from modules.course.schemas import (
     CourseDetail,
     CoursePublic,
     CourseSummary,
+    DeleteResult,
     NodeCreate,
     NodeDetail,
+    NodeGenerateRequest,
     NodeReviewUpdate,
     NodeSummary,
+    NodeUpdate,
+    ResourceRef,
     UnitDetail,
 )
 
@@ -34,12 +38,20 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
 @router.get("")
-def list_courses(session: SessionDep, user: CurrentUser) -> list[CourseSummary]:
-    """当前用户的课程列表（含单元数与进度）。"""
+def list_courses(
+    session: SessionDep,
+    user: CurrentUser,
+    q: str = Query("", description="按标题/简介过滤"),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+) -> list[CourseSummary]:
+    """当前用户的课程列表（含单元数与进度），支持关键词过滤与分页。"""
     assert user.id is not None
     return [
         service.course_summary(session, course)
-        for course in service.list_courses(session, user.id)
+        for course in service.list_courses(
+            session, user.id, q=q, offset=offset, limit=limit
+        )
     ]
 
 
@@ -106,6 +118,15 @@ def review_node(
     return service.node_detail(node)
 
 
+@router.get("/{course_id}/resources")
+def read_course_resources(
+    course_id: int, session: SessionDep, user: CurrentUser
+) -> list[ResourceRef]:
+    """课程级绑定的资料列表（不带定位）。"""
+    assert user.id is not None
+    return service.course_resources(session, course_id, user.id)
+
+
 @router.post("/{course_id}/resources/{resource_id}")
 def bind_course_resource(
     course_id: int, resource_id: int, session: SessionDep, user: CurrentUser
@@ -129,3 +150,84 @@ def bind_node_resource(
     assert user.id is not None
     service.bind_node_resource(session, course_id, node_id, resource_id, user.id, locator)
     return BindResult()
+
+
+@router.patch("/{course_id}/nodes/{node_id}")
+def update_node(
+    course_id: int,
+    node_id: int,
+    body: NodeUpdate,
+    session: SessionDep,
+    user: CurrentUser,
+) -> NodeDetail:
+    """审阅时修正节点内容：只更新请求里给出的字段。"""
+    assert user.id is not None
+    node = service.update_node(session, course_id, node_id, user.id, body)
+    return service.node_detail(node)
+
+
+@router.post("/{course_id}/generate")
+async def generate_course_nodes(
+    course_id: int,
+    body: NodeGenerateRequest,
+    session: SessionDep,
+    user: CurrentUser,
+) -> CourseDetail:
+    """用一份已解析资料让模型草拟知识树（全部 draft，需逐条确认）。
+
+    需要课程当前没有任何节点（避免重复生成覆盖人工编辑）；模型调用可能需要几十秒。
+    """
+    assert user.id is not None
+    course = await service.generate_from_resource(session, course_id, user.id, body.resource_id)
+    return service.course_detail(session, course)
+
+
+@router.post("/{course_id}/publish")
+def publish_course(
+    course_id: int, session: SessionDep, user: CurrentUser
+) -> CoursePublic:
+    """发布课程：所有知识点都已确认才允许，否则返回 COURSE_NOT_READY。"""
+    assert user.id is not None
+    return CoursePublic.model_validate(service.publish_course(session, course_id, user.id))
+
+
+@router.delete("/{course_id}/nodes/{node_id}/resources/{resource_id}")
+def unbind_node_resource(
+    course_id: int,
+    node_id: int,
+    resource_id: int,
+    session: SessionDep,
+    user: CurrentUser,
+) -> DeleteResult:
+    """解除知识点对某份资料的引用（幂等）。"""
+    assert user.id is not None
+    service.unbind_node_resource(session, course_id, node_id, resource_id, user.id)
+    return DeleteResult()
+
+
+@router.delete("/{course_id}/resources/{resource_id}")
+def unbind_course_resource(
+    course_id: int, resource_id: int, session: SessionDep, user: CurrentUser
+) -> DeleteResult:
+    """解除课程级资料绑定（幂等）。"""
+    assert user.id is not None
+    service.unbind_course_resource(session, course_id, resource_id, user.id)
+    return DeleteResult()
+
+
+@router.delete("/{course_id}/nodes/{node_id}")
+def delete_node(
+    course_id: int, node_id: int, session: SessionDep, user: CurrentUser
+) -> DeleteResult:
+    """删除知识点及其整棵子树，并清理引用、别人的先修字符串。"""
+    assert user.id is not None
+    service.delete_node(session, course_id, node_id, user.id)
+    return DeleteResult()
+
+
+@router.delete("/{course_id}")
+def delete_course(course_id: int, session: SessionDep, user: CurrentUser) -> DeleteResult:
+    """删除整门课（节点、引用、课程绑定一起清掉）。"""
+    assert user.id is not None
+    service.delete_course(session, course_id, user.id)
+    return DeleteResult()

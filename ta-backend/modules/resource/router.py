@@ -6,12 +6,13 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Form, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, UploadFile
 
 from core.database import SessionDep
 from modules.auth.deps import get_current_user
 from modules.auth.models import User
 from modules.resource import service
+from modules.resource.models import ParseStatus
 from modules.resource.schemas import (
     DeleteResult,
     ResourceContent,
@@ -24,14 +25,24 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
 @router.get("")
-def list_resources(session: SessionDep, user: CurrentUser) -> list[ResourceSummary]:
-    """当前用户上传过的全部资料（新到旧）。"""
+def list_resources(
+    session: SessionDep,
+    user: CurrentUser,
+    q: str = Query("", description="按标题/文件名/解析正文过滤"),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+) -> list[ResourceSummary]:
+    """当前用户的资料（新到旧），支持关键词过滤与分页。"""
     assert user.id is not None
-    return [service.build_summary(item) for item in service.list_owned(session, user.id)]
+    return [
+        service.build_summary(item)
+        for item in service.list_owned(session, user.id, q=q, offset=offset, limit=limit)
+    ]
 
 
 @router.post("")
 async def upload_resource(
+    background_tasks: BackgroundTasks,
     session: SessionDep,
     user: CurrentUser,
     file: UploadFile = File(...),
@@ -39,7 +50,8 @@ async def upload_resource(
 ) -> ResourceSummary:
     """上传资料：multipart 字段 `file` 必填，`title` 可选（不填用文件名）。
 
-    MVP 是同步解析：请求返回时状态已经是 `ready` 或 `failed`。
+    解析在后台任务里进行：接口立刻返回 `parsing`（视频是 `imported`），
+    前端轮询列表/详情看它变成 `ready` 或 `failed`。
     """
     assert user.id is not None
     data = await file.read()
@@ -49,7 +61,13 @@ async def upload_resource(
         file.filename or "untitled",
         title,
         data,
+        parse_now=False,
     )
+    if resource.status == ParseStatus.PARSING.value and resource.id is not None:
+        # 把当前 Session 的 engine 传进去：生产是全局 engine，测试是临时库
+        background_tasks.add_task(
+            service.parse_resource_by_id, resource.id, session.get_bind()
+        )
     return service.build_summary(resource)
 
 
@@ -57,7 +75,7 @@ async def upload_resource(
 def read_resource(resource_id: int, session: SessionDep, user: CurrentUser) -> ResourceDetail:
     """资料详情：带解析片段（页码 / 时间轴）与失败原因。"""
     assert user.id is not None
-    return service.build_detail(service.get_owned_resource(session, resource_id, user.id))
+    return service.build_detail(session, service.get_owned_resource(session, resource_id, user.id))
 
 
 @router.get("/{resource_id}/content")
