@@ -63,14 +63,16 @@ cd D:\projects\ta-new\ta-backend
 
 已解决：外键（SQLite 连接开启 `PRAGMA foreign_keys=ON`，删除在 service 里显式级联）、
 解析改异步（上传返回 `parsing`，后台任务 + 前端轮询）、节点编辑/删除/解绑/删课程/发布/LLM 生成草稿、
-片段表（`ResourceFragment`）、列表分页与关键词过滤；PDF 改用 layout 模式、按页去重、新增 `POST /resources/{id}/reparse`。
+片段表（`ResourceFragment`）、列表分页与关键词过滤；PDF 改用 layout 模式、按页去重、新增 `POST /resources/{id}/reparse`；
+上传勾选自动生成知识库（`generate_kb=true`）与 `POST /courses/from-resource/{rid}` 一键生成。
 
 仍待处理：
 
 1. **角色**：登录统一返回 `role=admin`，没有真正的角色表。
 2. **PPTX / PDF 抽取仍粗**：PPTX 已按位置排序、去页码、支持表格与组合形状，但页眉/页脚文字、图表/SmartArt 还会进正文；
    PDF 已用 layout 模式保留行列并去重，但数组图示仍会抽成空格分隔的数字（页面会提示「可能是图示」），建议上传原始 PPTX。
-3. **生成草稿**：需要可用的 OpenAI 配置；课程已有节点时拒绝生成；生成延迟可能几十秒。
+3. **生成草稿**：需要可用的 OpenAI 配置（本机 `.env` 的 `OPENAI_API_KEY` 还是占位符，调用会 401，失败原因会写回课程）；
+   课程已有节点时拒绝生成；生成延迟可能几十秒；只取正文前 12000 字。
 4. 前端 `stores.test.ts` 里 7 个 chat 相关用例是旧债（与 course/resource 无关，合并前已失败）。
 5. 根目录/后端 `ta.db` 不要提交（已在 `.gitignore`）。
 
