@@ -125,16 +125,6 @@ async function removeCurrentResource(): Promise<void> {
   }
 }
 
-/** 连续数字占比很高时，多半是课件图示里的数组，不是解析坏。 */
-function looksNumeric(text: string): boolean {
-  const tokens = text.split(/\s+/).filter((token) => token.length > 0);
-  if (tokens.length < 6) {
-    return false;
-  }
-  const numeric = tokens.filter((token) => /^[-+]?\d+(?:[.,]\d+)?$/.test(token)).length;
-  return numeric / tokens.length >= 0.6;
-}
-
 async function reparseCurrent(): Promise<void> {
   if (!detail.value) {
     return;
@@ -387,9 +377,6 @@ onUnmounted(() => {
                 </span>
               </div>
               <p class="whitespace-pre-wrap text-xs leading-5 text-slate-600">{{ fragment.text }}</p>
-              <p v-if="looksNumeric(fragment.text)" class="mt-1 text-[10px] text-amber-600">
-                数字较多，可能是课件图示里的数组（不是解析错误）
-              </p>
             </div>
           </div>
           <p
