@@ -285,6 +285,9 @@ function exportMarkdown(): void {
     </PageHeader>
 
     <ErrorBanner v-if="admin.error">{{ admin.error }}</ErrorBanner>
+    <ErrorBanner v-if="admin.course?.generation_error">
+      {{ admin.course.generation_error }}
+    </ErrorBanner>
 
     <div class="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-500">
       <span>

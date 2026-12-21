@@ -115,6 +115,7 @@ export interface CourseSummary {
   status: CourseStatus;
   unit_count: number;
   progress: number;
+  generation_error?: string | null;
 }
 
 export interface CourseDetail {
@@ -123,6 +124,7 @@ export interface CourseDetail {
   description: string;
   status: CourseStatus;
   tree: CourseTreeNode[];
+  generation_error?: string | null;
 }
 
 export type ResourceType = "ppt" | "video";
@@ -223,6 +225,7 @@ export interface CoursePublic {
   title: string;
   description: string;
   status: CourseStatus;
+  generation_error?: string | null;
 }
 
 export interface CourseCreate {

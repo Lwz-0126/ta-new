@@ -31,8 +31,12 @@ export const useResourcesStore = defineStore("resources", () => {
   }
 
   /** 上传后直接把返回的条目插到列表头部，与后端的创建顺序一致。 */
-  async function upload(file: File, title: string): Promise<ResourceSummary> {
-    const created = await uploadResource(file, title);
+  async function upload(
+    file: File,
+    title: string,
+    generateKb = false,
+  ): Promise<ResourceSummary> {
+    const created = await uploadResource(file, title, generateKb);
     items.value.unshift(created);
     return created;
   }

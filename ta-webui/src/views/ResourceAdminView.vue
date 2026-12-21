@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
+import { useRouter } from "vue-router";
 
+import { generateCourseFromResource } from "@/api/course.ts";
 import { deleteResource, getResourceContent, reparseResource } from "@/api/resource.ts";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import AppModal from "@/components/ui/AppModal.vue";
@@ -15,6 +17,7 @@ import { genreBadge, resourceStatusBadge } from "@/utils/labels.ts";
 
 const toast = useToastStore();
 const resources = useResourcesStore();
+const router = useRouter();
 
 const typeFilter = ref("all");
 const statusFilter = ref("all");
@@ -24,6 +27,8 @@ const uploadTitle = ref("");
 const uploadFile = ref<File | null>(null);
 const uploading = ref(false);
 const fileInput = ref<HTMLInputElement | null>(null);
+const generateKb = ref(false);
+const generating = ref(false);
 
 const detailOpen = ref(false);
 const detail = computed(() => resources.current);
@@ -155,21 +160,44 @@ async function submitUpload(): Promise<void> {
   }
 
   uploading.value = true;
+  const wantKb = generateKb.value;
 
   try {
-    await resources.upload(uploadFile.value, uploadTitle.value.trim() || uploadFile.value.name);
+    await resources.upload(
+      uploadFile.value,
+      uploadTitle.value.trim() || uploadFile.value.name,
+      wantKb,
+    );
     uploadOpen.value = false;
     uploadTitle.value = "";
     uploadFile.value = null;
+    generateKb.value = false;
     if (fileInput.value) {
       fileInput.value.value = "";
     }
-    toast.show("材料已提交解析");
+    toast.show(wantKb ? "已提交解析，完成后会自动生成知识库草稿" : "材料已提交解析");
     schedulePolling();
   } catch (cause) {
     toast.show(errorMessage(cause, "操作失败"));
   } finally {
     uploading.value = false;
+  }
+}
+
+async function generateCourseFromCurrent(): Promise<void> {
+  if (!detail.value) {
+    return;
+  }
+  generating.value = true;
+  try {
+    const course = await generateCourseFromResource(detail.value.id);
+    toast.show("知识库草稿已生成，请逐条确认");
+    closeDetail();
+    await router.push(`/admin/courses/${course.id}/review`);
+  } catch (cause) {
+    toast.show(errorMessage(cause, "操作失败"));
+  } finally {
+    generating.value = false;
   }
 }
 
@@ -329,6 +357,20 @@ onUnmounted(() => {
           </span>
         </label>
 
+        <label class="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50/60 px-3 py-2">
+          <input
+            v-model="generateKb"
+            type="checkbox"
+            class="mt-0.5 h-3.5 w-3.5 rounded border-slate-300"
+          />
+          <span class="text-[11px] leading-5 text-slate-600">
+            解析完成后自动生成知识库草稿
+            <span class="block text-[10px] text-slate-400">
+              会新建一门课程并调用模型（只取正文前 12000 字），结果全部「待确认」，需要人工审核；需要可用的模型配置。
+            </span>
+          </span>
+        </label>
+
         <p class="text-[11px] leading-5 text-slate-400">
           上传后先进入「解析中」，页面会自动刷新直到解析完成；PDF 里的图示/数组通常只能抽成带空格的数字文本。
         </p>
@@ -388,6 +430,15 @@ onUnmounted(() => {
         </div>
 
         <div class="flex flex-wrap items-center justify-end gap-2 pt-2">
+          <button
+            v-if="detail.type !== 'video' && detail.status === 'ready'"
+            type="button"
+            class="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-slate-800 disabled:opacity-60"
+            :disabled="generating"
+            @click="generateCourseFromCurrent"
+          >
+            {{ generating ? "生成中（可能要几十秒）…" : "生成知识库" }}
+          </button>
           <button
             v-if="detail.type !== 'video'"
             type="button"

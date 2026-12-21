@@ -176,7 +176,7 @@ export async function generateCourse(
   return request<CourseDetail>(`/courses/${courseId}/generate`, {
     method: "POST",
     body: { resource_id: resourceId },
-    timeoutMs: 180_000,
+    timeoutMs: 240_000,
   });
 }
 
@@ -235,4 +235,16 @@ export async function getCourseResources(courseId: string): Promise<ResourceRef[
   }
 
   return request<ResourceRef[]>(`/courses/${courseId}/resources`);
+}
+
+/** 一步生成知识库：按资料新建草稿课程并生成知识树（全部待确认）。 */
+export async function generateCourseFromResource(resourceId: string): Promise<CourseDetail> {
+  if (demoMode) {
+    throw new ApiError(400, "演示模式不调用模型，请关闭演示模式后再试");
+  }
+
+  return request<CourseDetail>(`/courses/from-resource/${resourceId}`, {
+    method: "POST",
+    timeoutMs: 240_000,
+  });
 }

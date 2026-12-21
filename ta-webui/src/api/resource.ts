@@ -26,7 +26,11 @@ export async function getResource(resourceId: string): Promise<ResourceDetail> {
   return request<ResourceDetail>(`/resources/${resourceId}`);
 }
 
-export async function uploadResource(file: File, title: string): Promise<ResourceSummary> {
+export async function uploadResource(
+  file: File,
+  title: string,
+  generateKb = false,
+): Promise<ResourceSummary> {
   if (demoMode) {
     const { uploadDemoResource } = await import("@/demo/resources.ts");
     return uploadDemoResource(file, title);
@@ -35,6 +39,9 @@ export async function uploadResource(file: File, title: string): Promise<Resourc
   const form = new FormData();
   form.append("file", file);
   form.append("title", title);
+  if (generateKb) {
+    form.append("generate_kb", "true");
+  }
 
   return requestForm<ResourceSummary>("/resources", form);
 }

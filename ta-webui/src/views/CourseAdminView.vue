@@ -129,6 +129,10 @@ onMounted(() => {
           <StatusBadge :badge="courseStatusBadge(course.status)" class="shrink-0" />
         </div>
 
+        <p v-if="course.generation_error" class="mt-2 line-clamp-2 text-[11px] leading-5 text-red-500">
+          {{ course.generation_error }}
+        </p>
+
         <p class="mt-4 text-[11px] text-slate-400">{{ course.unit_count }} 个知识单元</p>
 
         <div class="mt-4 flex items-center gap-2">
