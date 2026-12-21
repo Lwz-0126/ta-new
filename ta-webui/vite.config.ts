@@ -2,6 +2,9 @@ import tailwindcss from "@tailwindcss/vite";
 import vue from "@vitejs/plugin-vue";
 import { defineConfig, loadEnv } from "vite-plus";
 
+// 配置文件在 Node 里运行，但浏览器侧的 tsconfig 没装 @types/node，这里补一个最小声明。
+declare const process: { cwd(): string };
+
 // 本地后端默认 3000；如本机端口被系统保留，可在 .env.local 里用
 // VITE_API_PROXY_TARGET=http://127.0.0.1:8000 覆盖，不需要改这里。
 export default defineConfig(({ mode }) => {
