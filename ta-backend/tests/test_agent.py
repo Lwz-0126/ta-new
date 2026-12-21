@@ -309,14 +309,17 @@ class NewToolTest(unittest.IsolatedAsyncioTestCase):
     async def test_calculate_basic_and_safe(self) -> None:
         result = await self.call("calculate", '{"expression": "(3+5)*2 + sqrt(16)"}')
         self.assertTrue(result.ok)
+        self.assertEqual(result.status, "ok")
         self.assertIn("= 20", result.content)
 
         blocked = await self.call("calculate", '{"expression": "__import__(\'os\').system(\'id\')"}')
         self.assertTrue(blocked.ok)
+        self.assertEqual(blocked.status, "warning")  # 用户输入错误，非系统故障
         self.assertIn("无法计算", blocked.content)
 
         blocked2 = await self.call("calculate", '{"expression": "1/0"}')
         self.assertTrue(blocked2.ok)
+        self.assertEqual(blocked2.status, "warning")
         self.assertIn("无法计算", blocked2.content)
 
     async def test_calculate_rejects_cpu_bomb(self) -> None:
@@ -342,6 +345,29 @@ class NewToolTest(unittest.IsolatedAsyncioTestCase):
         mod = await self.call("calculate", '{"expression": "pow(2, 100, 1000)"}')
         self.assertTrue(mod.ok)
         self.assertIn("= 376", mod.content)
+
+    async def test_user_error_is_warning_not_system_failure(self) -> None:
+        """用户参数错误标 warning（ok=True）；真实系统故障标 error（ok=False）。"""
+        user_err = await self.call("describe_data", '{"values": "abc,def"}')
+        self.assertTrue(user_err.ok)
+        self.assertEqual(user_err.status, "warning")
+        self.assertIsNone(user_err.error)
+
+        async def broken(ctx: AgentContext, args) -> str:
+            raise RuntimeError("盘符读取失败")
+
+        tools.TOOL_REGISTRY["broken_probe"] = RegisteredTool(
+            args_model=tools.SearchArgs,
+            func=broken,
+            timeout_ms=5_000,
+            side_effect="read",
+        )
+        try:
+            sys_err = await self.call("broken_probe", '{"keyword": "x"}')
+            self.assertFalse(sys_err.ok)
+            self.assertEqual(sys_err.status, "error")
+        finally:
+            tools.TOOL_REGISTRY.pop("broken_probe", None)
 
     async def test_describe_data(self) -> None:
         result = await self.call("describe_data", '{"values": "78,85,90,66,72"}')
@@ -601,6 +627,9 @@ class CourseBridgeTest(unittest.TestCase):
 
             # 空关键词 → 空
             self.assertEqual(course_bridge.search_nodes(db, alice.id, None, "  "), [])
+
+            # LIKE 通配符按字面量处理：搜 "%" 不应命中所有知识点。
+            self.assertEqual(course_bridge.search_nodes(db, alice.id, None, "%"), [])
         engine.dispose()
 
     def test_prompt_injects_real_outline_and_unit(self) -> None:
@@ -794,7 +823,11 @@ class AgentServiceTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(service._resolve_model(None), "deepseek-flash")
 
     def test_custom_model_allowed_without_whitelist(self) -> None:
-        with patch.object(service.settings, "agent_models", ""):
+        # 白名单为空时必须显式开启自由模式，才放行任意模型 id。
+        with (
+            patch.object(service.settings, "agent_models", ""),
+            patch.object(service.settings, "agent_allow_any_model", True),
+        ):
             session_id = service.create_session(
                 self.db, self.user.id, None, "my-custom-model"
             )
@@ -805,6 +838,14 @@ class AgentServiceTest(unittest.IsolatedAsyncioTestCase):
                 if item.id == session_id
             )
             self.assertEqual(info.model, "my-custom-model")
+
+    def test_empty_whitelist_rejects_any_model_by_default(self) -> None:
+        """白名单为空且未显式开启自由模式时，任意模型 id 一律拒绝。"""
+        with (
+            patch.object(service.settings, "agent_models", ""),
+            self.assertRaises(service.AgentModelNotAllowed),
+        ):
+            service.create_session(self.db, self.user.id, None, "evil-model")
 
     async def test_session_lock_entries_expire(self) -> None:
         service._session_locks.clear()
@@ -838,6 +879,68 @@ class AgentServiceTest(unittest.IsolatedAsyncioTestCase):
         finally:
             service._session_locks.clear()
 
+    def test_rate_limit_sliding_window(self) -> None:
+        """开启限流后，超过窗口内次数上限即 429；不同用户互不影响。"""
+        service._rate_windows.clear()
+        try:
+            with (
+                patch.object(service.settings, "agent_rate_limit_enabled", True),
+                patch.object(service.settings, "agent_rate_limit_per_minute", 2),
+            ):
+                service._check_rate_limit(42)  # 1/2
+                service._check_rate_limit(42)  # 2/2
+                with self.assertRaises(service.AgentRateLimitedError):
+                    service._check_rate_limit(42)  # 3/2 → 拒绝
+                # 另一个用户不受影响
+                service._check_rate_limit(43)
+        finally:
+            service._rate_windows.clear()
+
+    def test_rate_limit_disabled_by_default(self) -> None:
+        service._rate_windows.clear()
+        try:
+            with patch.object(service.settings, "agent_rate_limit_enabled", False):
+                for _ in range(10):
+                    service._check_rate_limit(99)  # 不抛错
+        finally:
+            service._rate_windows.clear()
+
+    def test_sse_event_queue_is_bounded(self) -> None:
+        """SSE 事件队列必须有上限，慢客户端才不会让事件无限堆积。"""
+        from modules.agent.router import new_event_queue
+
+        with patch.object(service.settings, "agent_sse_queue_maxsize", 8):
+            queue = new_event_queue()
+        self.assertGreater(queue.maxsize, 0)
+        self.assertEqual(queue.maxsize, 8)
+
+    def test_purge_old_data(self) -> None:
+        """按保留天数清理旧 run/message，0 天不清理，会话本身保留。"""
+        from datetime import timedelta
+
+        from modules.agent.models import utcnow
+
+        # <=0 天不清理
+        self.assertEqual(service.purge_old_data(self.db, 0), {"runs": 0, "messages": 0})
+
+        state = service._get_session(self.db, self.session_id, self.user.id)
+        service._append_message(self.db, state, "user", "旧消息")
+        run = service._start_run(self.db, service._make_context(
+            state, self.user.id, unit_id=None, history=[]
+        ))
+        # 把 run 与 message 的时间戳改成 10 天前。
+        old = utcnow() - timedelta(days=10)
+        run.created_at = old
+        for msg in self.db.exec(select(AgentMessage)).all():
+            msg.created_at = old
+        self.db.commit()
+
+        removed = service.purge_old_data(self.db, 3)
+        self.assertEqual(removed["runs"], 1)
+        self.assertGreaterEqual(removed["messages"], 1)
+        # 会话本身仍在
+        self.assertIsNotNone(service._get_session(self.db, self.session_id, self.user.id))
+
     def test_session_lifecycle_and_pagination(self) -> None:
         # 刚创建、还没发消息的会话是未命名空壳，不进入历史列表。
         self.assertEqual(service.list_sessions(self.db, self.user.id), [])
@@ -869,6 +972,7 @@ class AgentServiceTest(unittest.IsolatedAsyncioTestCase):
         fake = FakeClient([FakeResponse([], "你好，我是小教。", "resp_model")])
         with (
             patch.object(service.settings, "agent_models", ""),
+            patch.object(service.settings, "agent_allow_any_model", True),
             patch.object(service, "client", fake),
         ):
             session_id = service.create_session(
@@ -909,7 +1013,7 @@ class AgentServiceTest(unittest.IsolatedAsyncioTestCase):
         run = self.db.exec(select(AgentRun)).one()
         self.assertEqual(run.status, "completed")
         self.assertEqual(run.total_tokens, 30)
-        self.assertEqual(run.prompt_version, "tutor.system.v4")
+        self.assertEqual(run.prompt_version, "tutor.system.v5")
         self.assertIn("苏格拉底", run.prompt_text)
         self.assertEqual(len(run.prompt_hash), 64)
         self.assertIn("search_course_materials", run.tools_json)
@@ -947,6 +1051,9 @@ class AgentServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(items[-2]["type"], "function_call")
         self.assertEqual(items[-2]["call_id"], "call_full")
         self.assertEqual(items[-1]["type"], "function_call_output")
+        # 工具输出被包进 <tool_data> 数据块，降低资料内容劫持模型的风险。
+        self.assertIn("<tool_data>", items[-1]["output"])
+        self.assertIn("</tool_data>", items[-1]["output"])
 
     async def test_reasoning_replayed_before_all_tool_calls(self) -> None:
         """thinking 模型一轮返回多个工具调用时，reasoning 必须在所有 fc 之前。

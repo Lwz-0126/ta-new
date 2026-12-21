@@ -61,6 +61,18 @@ class RegisteredTool:
     side_effect: ToolSideEffect
 
 
+class ToolUserError(Exception):
+    """用户输入/参数不合法（非系统故障）。
+
+    工具抛这个异常时，execute_tool 会把它转成 ok=True、status="warning" 的友好文本：
+    对话照常继续，但审计里能区分「用户给错了参数」和「工具真的坏了」。
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.friendly_message = message
+
+
 @dataclass(frozen=True)
 class ToolResult:
     """工具执行结果：content 交给模型，其余字段用于运行留痕。"""
@@ -71,6 +83,8 @@ class ToolResult:
     duration_ms: int
     error: str | None = None
     truncated: bool = False
+    # ok=正常 / warning=用户输入错误降级（ok=True）/ error=系统故障（ok=False）。
+    status: str = "ok"
 
 
 # 工具注册表：函数名 -> RegisteredTool；TOOL_SCHEMAS 是交给模型的 JSON Schema 清单，
@@ -160,6 +174,7 @@ def _failure(
         content=content,
         duration_ms=int((time.perf_counter() - started) * 1000),
         error=error or reason,
+        status="error",
     )
 
 
@@ -199,6 +214,15 @@ async def execute_tool(name: str, raw_args: str, ctx: AgentContext) -> ToolResul
                 output = await tool.func(ctx, args)
             else:
                 output = await asyncio.to_thread(tool.func, ctx, args)
+    except ToolUserError as exc:
+        # 用户输入错误：对话照常继续，但状态标 warning，审计可与真实故障区分。
+        return ToolResult(
+            name=name,
+            ok=True,
+            content=exc.friendly_message,
+            duration_ms=int((time.perf_counter() - started) * 1000),
+            status="warning",
+        )
     except TimeoutError:
         logger.warning("工具 %s 超时（%sms）", name, tool.timeout_ms)
         return _failure(name, started, "执行超时")
@@ -504,9 +528,11 @@ def calculate(ctx: AgentContext, args: CalculateArgs) -> str:
     try:
         value = _eval_expression(args.expression.strip())
     except (ValueError, TypeError, SyntaxError, ZeroDivisionError, OverflowError) as exc:
-        return f"无法计算该表达式：{exc}。请检查表达式是否只含数字与支持的函数。"
+        raise ToolUserError(
+            f"无法计算该表达式：{exc}。请检查表达式是否只含数字与支持的函数。"
+        ) from exc
     if isinstance(value, float) and not math.isfinite(value):
-        return "计算结果不是有限数（可能除零或数值溢出），请检查表达式。"
+        raise ToolUserError("计算结果不是有限数（可能除零或数值溢出），请检查表达式。")
     return f"{args.expression.strip()} = {value}"
 
 
@@ -528,9 +554,11 @@ def describe_data(ctx: AgentContext, args: StatisticsArgs) -> str:
     try:
         numbers = [float(part) for part in parts if part]
     except ValueError:
-        return "数据格式不对：请用逗号分隔的数字，例如 78,85,90,66,72。"
+        raise ToolUserError(
+            "数据格式不对：请用逗号分隔的数字，例如 78,85,90,66,72。"
+        ) from None
     if not numbers:
-        return "没有解析到任何数字，请检查输入。"
+        raise ToolUserError("没有解析到任何数字，请检查输入。")
 
     lines = [
         f"数据个数：{len(numbers)}",
@@ -564,7 +592,9 @@ def convert_base(ctx: AgentContext, args: ConvertBaseArgs) -> str:
     try:
         number = int(raw, args.from_base)
     except ValueError:
-        return f"「{args.value}」不是合法的 {args.from_base} 进制数，请检查输入。"
+        raise ToolUserError(
+            f"「{args.value}」不是合法的 {args.from_base} 进制数，请检查输入。"
+        ) from None
 
     if number == 0:
         converted = "0"

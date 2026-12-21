@@ -40,8 +40,13 @@ class Settings(BaseSettings):
     # 前端可切换的模型白名单（英文逗号分隔）；留空时只允许 openai_model。
     # 顺序即前端下拉顺序，第一项作为默认模型。
     agent_models: str = ""
+    # 白名单为空时是否放行任意模型 id（本地调试/接口试验用）。
+    # 默认关闭：生产配置失误导致白名单留空时，不会把任意字符串透传给付费供应商。
+    agent_allow_any_model: bool = False
     # 可选：兼容 OpenAI Responses API 的中转地址；不填则使用官方地址
     openai_base_url: str | None = None
+    # SDK 层自动重试次数：显式设为 1，避免默认 2 次在计费场景下重复扣费。
+    openai_max_retries: int = 1
     # 工具调用历史模式：previous_response 依赖服务端保存响应；full 每轮重放完整对话
     # （DeepSeek 等兼容 Responses API、但不支持跨响应 function_call_output 的供应商用 full）。
     openai_tool_history: str = "previous_response"
@@ -51,6 +56,15 @@ class Settings(BaseSettings):
     agent_history_messages: int = 20
     # 单次问答的总超时（秒）；工具级超时之外兜住慢模型或长循环。
     agent_run_timeout_seconds: int = 180
+
+    # 用户级滑动窗口限流：默认关闭，避免影响现有部署与测试；生产可按需开启。
+    agent_rate_limit_enabled: bool = False
+    agent_rate_limit_per_minute: int = 20
+    agent_rate_limit_window_seconds: int = 60
+    # SSE 事件队列上限：慢客户端导致堆积时形成背压，避免无限占内存。
+    agent_sse_queue_maxsize: int = 256
+    # 运行记录/消息保留天数：0 表示不自动清理；由 scripts/purge_agent_data.py 触发。
+    agent_retention_days: int = 0
 
     # 副作用工具默认拒绝执行；确认风险后由环境配置显式开启。
     agent_allow_external_tools: bool = False

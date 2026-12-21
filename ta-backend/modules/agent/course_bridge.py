@@ -14,6 +14,7 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 
+from sqlalchemy import or_
 from sqlmodel import Session, select
 
 from core.database import enging
@@ -37,6 +38,12 @@ def parse_real_id(value: str | None) -> int | None:
         return int(text)
     except (ValueError, OverflowError):
         return None
+
+
+def _like_pattern(keyword: str) -> str:
+    """把关键词转成 LIKE 模式并转义通配符，防止用户输入的 % _ 变成通配匹配。"""
+    escaped = keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
 
 
 @contextmanager
@@ -71,24 +78,32 @@ def search_nodes(
     if real_course is not None and owned_course(session, real_course, user_id) is None:
         return []  # 指定了不属于自己的课程：直接拒绝，不跨用户泄漏
 
-    statement = select(KnowledgeNode, Course).join(
-        Course, KnowledgeNode.course_id == Course.id
-    ).where(Course.owner_id == user_id)
+    # 把关键词过滤与 limit 下推到 SQL：只把命中行读进 Python 做片段截取，
+    # 避免把用户全部知识点读进内存再逐条 lower() 比较。
+    pattern = _like_pattern(keyword)
+    statement = (
+        select(KnowledgeNode, Course)
+        .join(Course, KnowledgeNode.course_id == Course.id)
+        .where(
+            Course.owner_id == user_id,
+            or_(
+                KnowledgeNode.title.like(pattern, escape="\\"),
+                KnowledgeNode.summary.like(pattern, escape="\\"),
+                KnowledgeNode.content_md.like(pattern, escape="\\"),
+            ),
+        )
+    )
     if real_course is not None:
         statement = statement.where(KnowledgeNode.course_id == real_course)
+    statement = statement.limit(limit)
 
     hits: list[tuple[str, str]] = []
     for node, course in session.exec(statement).all():
         title = node.title or ""
         body = node.content_md or ""
         summary = node.summary or ""
-        haystack = f"{title}\n{summary}\n{body}".lower()
-        if keyword not in haystack:
-            continue
         snippet = _around(body or summary, keyword)
         hits.append((f"{course.title} / {title}", snippet))
-        if len(hits) >= limit:
-            break
     return hits
 
 
@@ -103,19 +118,21 @@ def search_resources(
     if not keyword:
         return []
 
-    statement = select(Resource).where(
-        Resource.owner_id == user_id,
-        Resource.status == "ready",
+    pattern = _like_pattern(keyword)
+    statement = (
+        select(Resource)
+        .where(
+            Resource.owner_id == user_id,
+            Resource.status == "ready",
+            Resource.parsed_markdown.like(pattern, escape="\\"),
+        )
+        .limit(limit)
     )
     hits: list[tuple[str, str, str]] = []
     for resource in session.exec(statement).all():
         markdown = resource.parsed_markdown or ""
-        if keyword not in markdown.lower():
-            continue
         locator, snippet = _first_matching_fragment(markdown, keyword)
         hits.append((resource.title or resource.filename, locator, snippet))
-        if len(hits) >= limit:
-            break
     return hits
 
 
@@ -209,15 +226,19 @@ def resource_fragments(
 
     from modules.resource.parsers import fragmentize
 
-    statement = select(Resource).where(
-        Resource.owner_id == user_id,
-        Resource.status == "ready",
+    # SQL 先按正文命中预筛并 limit，避免把所有资料的正文都读进内存再逐条过滤。
+    statement = (
+        select(Resource)
+        .where(
+            Resource.owner_id == user_id,
+            Resource.status == "ready",
+            Resource.parsed_markdown.like(_like_pattern(keyword), escape="\\"),
+        )
+        .limit(limit * 2)  # 多取一些：个别资料可能整篇命中但切片不命中，留出余量
     )
     results: list[tuple[str, str, str]] = []
     for resource in session.exec(statement).all():
         markdown = resource.parsed_markdown or ""
-        if keyword not in markdown.lower():
-            continue
         for locator, body in fragmentize(markdown):
             if keyword in body.lower():
                 results.append(
@@ -226,7 +247,7 @@ def resource_fragments(
                 break  # 每份资料只返回最相关的一个切片
         if len(results) >= limit:
             break
-    return results
+    return results[:limit]
 
 
 # ── 片段截取 ──────────────────────────────────────────────────────────

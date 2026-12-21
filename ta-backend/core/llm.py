@@ -9,7 +9,11 @@ from openai import AsyncOpenAI
 
 from core.config import settings
 
-_client_kwargs: dict[str, str] = {"api_key": settings.openai_api_key}
+_client_kwargs: dict = {
+    "api_key": settings.openai_api_key,
+    # 显式限制 SDK 重试次数：默认是 2 次，超时/网络抖动时可能对同一次生成重复计费。
+    "max_retries": settings.openai_max_retries,
+}
 if settings.openai_base_url:
     _client_kwargs["base_url"] = settings.openai_base_url
 

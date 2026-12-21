@@ -23,6 +23,7 @@ dev = [
 
 [project.scripts]
 dev = "scripts.dev:main"
+purge-agent-data = "scripts.purge_agent_data:main"
 
 [build-system]
 requires = ["hatchling"]

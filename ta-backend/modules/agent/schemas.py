@@ -6,7 +6,7 @@
 from dataclasses import dataclass, field
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class ModelInfo(BaseModel):
@@ -45,6 +45,13 @@ class SessionPatch(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=64)
     model: str | None = Field(default=None, max_length=128)
 
+    @model_validator(mode="after")
+    def _require_a_field(self):
+        """两个字段都不给时请求没有意义，直接 422，避免白白写一次 updated_at。"""
+        if self.title is None and self.model is None:
+            raise ValueError("title 和 model 至少提供一个")
+        return self
+
 
 class ChatMessage(BaseModel):
     """会话里的一条消息，与前端 types/index.ts 的 ChatMessage 对齐。"""
@@ -76,6 +83,8 @@ class ToolRun(BaseModel):
     name: str
     ok: bool
     duration_ms: int
+    # ok / warning：warning 表示用户输入错误降级，对话继续但审计可与真实故障区分。
+    status: str = "ok"
     error: str | None = None
     truncated: bool = False
 

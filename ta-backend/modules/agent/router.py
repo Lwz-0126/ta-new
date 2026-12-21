@@ -49,6 +49,15 @@ def encode_sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
+def new_event_queue() -> asyncio.Queue:
+    """创建有界 SSE 事件队列。
+
+    队列满时 pump 侧的 put 会阻塞形成背压：慢客户端不会让事件无限堆积占满内存，
+    而是让模型流的读取适当放缓。终止事件（done/error）仍会被 put，最终送达。
+    """
+    return asyncio.Queue(maxsize=settings.agent_sse_queue_maxsize)
+
+
 @router.post("/sessions", response_model=Session)
 def create_session(
     req: SessionCreate, session: SessionDep, user: CurrentUser
@@ -156,7 +165,7 @@ async def send_message_stream(
 
         # 用队列把 service 的流与 HTTP 响应解耦：模型长时间没 token 时也能发心跳，
         # 避免 Nginx / 网关因为空闲而提前断开 SSE。
-        events: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+        events: asyncio.Queue[tuple[str, Any]] = new_event_queue()
         heartbeat_seconds = 15
 
         async def pump() -> None:
