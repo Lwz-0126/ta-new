@@ -38,6 +38,8 @@ class CoursePublic(BaseModel):
     title: str
     description: str
     status: CourseStatus
+    # 自动生成知识库失败时的原因（成功时不返回内容）
+    generation_error: str | None = None
 
 
 class CourseSummary(CoursePublic):

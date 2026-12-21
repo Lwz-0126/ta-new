@@ -37,6 +37,8 @@ class Course(SQLModel, table=True):
     title: str = Field(index=True)
     description: str = ""
     status: str = CourseStatus.DRAFT.value
+    # 自动生成知识库（LLM 草稿）失败时记录原因，给前端提示与重试入口用
+    generation_error: str | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 

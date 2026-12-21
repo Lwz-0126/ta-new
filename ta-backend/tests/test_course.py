@@ -361,3 +361,107 @@ def test_course_resource_bind_list_unbind(client, auth):
     assert client.delete(f"/courses/{course_id}/resources/{resource['id']}", headers=headers).status_code == 200
     assert client.get(f"/courses/{course_id}/resources", headers=headers).json() == []
     assert client.delete(f"/resources/{resource['id']}", headers=headers).status_code == 200
+
+
+def test_upload_with_auto_generate_creates_course(client, auth, monkeypatch):
+    from modules.course import generator
+
+    async def fake_generate(markdown, *, title):
+        return generator.parse_draft(
+            '{"chapters":[{"title":"自动章","summary":"","units":[{"title":"自动点","summary":"","content_md":"正文"}]}]}'
+        )
+
+    monkeypatch.setattr(generator, "generate_tree", fake_generate)
+
+    headers = auth()
+    response = client.post(
+        "/resources",
+        headers=headers,
+        files={"file": ("auto.md", "## 第 1 页\n\n内容".encode("utf-8"), "text/markdown")},
+        data={"title": "自动课件", "generate_kb": "true"},
+    )
+    assert response.status_code == 200, response.text
+
+    courses = client.get("/courses", headers=headers).json()
+    created = next(course for course in courses if course["title"] == "自动课件")
+    detail = client.get(f"/courses/{created['id']}", headers=headers).json()
+    assert detail["tree"][0]["title"] == "自动章"
+    assert detail["tree"][0]["children"][0]["title"] == "自动点"
+
+
+def test_generate_course_from_resource_endpoint(client, auth, monkeypatch):
+    from modules.course import generator
+
+    async def fake_generate(markdown, *, title):
+        return generator.parse_draft('{"chapters":[{"title":"章A","summary":"","units":[]}]}')
+
+    monkeypatch.setattr(generator, "generate_tree", fake_generate)
+
+    headers = auth()
+    resource = client.post(
+        "/resources",
+        headers=headers,
+        files={"file": ("note.md", "## 第 1 页\n\n内容".encode("utf-8"), "text/markdown")},
+    ).json()
+    for _ in range(50):
+        detail = client.get(f"/resources/{resource['id']}", headers=headers).json()
+        if detail["status"] != "parsing":
+            break
+        time.sleep(0.05)
+
+    response = client.post(f"/courses/from-resource/{resource['id']}", headers=headers)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["tree"][0]["title"] == "章A"
+    assert body["status"] == "draft"
+
+
+def test_generate_course_cleans_up_on_failure(client, auth, monkeypatch):
+    from modules.course import generator
+
+    async def boom(markdown, *, title):
+        raise generator.GenerationFailed("模型挂了")
+
+    monkeypatch.setattr(generator, "generate_tree", boom)
+
+    headers = auth()
+    resource = client.post(
+        "/resources",
+        headers=headers,
+        files={"file": ("note.md", "## 第 1 页\n\n内容".encode("utf-8"), "text/markdown")},
+    ).json()
+    for _ in range(50):
+        detail = client.get(f"/resources/{resource['id']}", headers=headers).json()
+        if detail["status"] != "parsing":
+            break
+        time.sleep(0.05)
+
+    before = len(client.get("/courses", headers=headers).json())
+    response = client.post(f"/courses/from-resource/{resource['id']}", headers=headers)
+    assert response.status_code == 400
+    assert response.json()["code"] == "GENERATION_FAILED"
+    assert len(client.get("/courses", headers=headers).json()) == before
+
+
+def test_upload_auto_generate_records_failure(client, auth, monkeypatch):
+    from modules.course import generator
+
+    async def boom(markdown, *, title):
+        raise generator.GenerationFailed("模型挂了")
+
+    monkeypatch.setattr(generator, "generate_tree", boom)
+
+    headers = auth()
+    response = client.post(
+        "/resources",
+        headers=headers,
+        files={"file": ("fail.md", "## 第 1 页\n\n内容".encode("utf-8"), "text/markdown")},
+        data={"title": "失败课件", "generate_kb": "true"},
+    )
+    assert response.status_code == 200, response.text
+
+    courses = client.get("/courses", headers=headers).json()
+    created = next(course for course in courses if course["title"] == "失败课件")
+    assert created["generation_error"]
+    assert "模型挂了" in created["generation_error"]
+    assert created["unit_count"] == 0

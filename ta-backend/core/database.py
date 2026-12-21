@@ -48,11 +48,11 @@ def init_db() -> None:
 
     SQLModel.metadata.create_all(enging)
     agent_models.ensure_run_columns(enging)
-    _migrate_agent_columns()
+    _migrate_missing_columns()
 
 
-def _migrate_agent_columns() -> None:
-    """轻量迁移：给已存在的 agent 表补齐新增列，保证旧库升级后新字段可用。
+def _migrate_missing_columns() -> None:
+    """轻量迁移：给已存在的表补齐新增列，保证旧库升级后新字段可用。
 
     create_all 不改已有表结构，正式引入 Alembic 前用幂等的 ALTER TABLE 补列。
     """
@@ -63,6 +63,7 @@ def _migrate_agent_columns() -> None:
         "agent_message": {"run_id": "VARCHAR"},
         "agent_run": {"model_calls": "INTEGER NOT NULL DEFAULT 0"},
         "agent_session": {"model": "VARCHAR NOT NULL DEFAULT ''"},
+        "course": {"generation_error": "VARCHAR"},
     }
     for table, columns in additions.items():
         if table not in inspector.get_table_names():

@@ -85,7 +85,9 @@ async def generate_tree(markdown: str, *, title: str) -> DraftTree:
     """调用模型生成知识树草稿。测试里可 monkeypatch 这个函数。"""
     content = markdown[:MAX_INPUT_CHARS]
     try:
-        response = await client.responses.create(
+        # 生成是「可失败、可重试」的辅助步骤：不自动重试，单次最多 90 秒，
+        # 避免密钥无效/网络不通时卡住后台任务和前端请求。
+        response = await client.with_options(max_retries=0, timeout=90.0).responses.create(
             model=settings.openai_model,
             instructions=INSTRUCTIONS,
             input=f"资料标题：{title}\n\n资料正文：\n{content}",

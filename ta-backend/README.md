@@ -100,13 +100,14 @@ scripts/                 开发期工具脚本，应用运行时不导入
 | GET | `/agent/tools` | 已注册工具清单 |
 | GET | `/agent/prompts` | 提示词版本清单 |
 | GET | `/resources` | 资料列表（当前用户，支持 `q` / `offset` / `limit`） |
-| POST | `/resources` | 上传资料（multipart：`file` + 可选 `title`）；解析在后台进行，先返回 `parsing` |
+| POST | `/resources` | 上传资料（multipart：`file` + 可选 `title`）；解析在后台进行，先返回 `parsing`；传 `generate_kb=true` 时解析完自动建课并生成知识树草稿 |
 | GET | `/resources/{id}` | 资料详情：解析片段（页码 / 时间轴） |
 | GET | `/resources/{id}/content` | 解析出的完整 Markdown（给 Agent） |
 | DELETE | `/resources/{id}` | 删除资料（仍被引用时返回 `RESOURCE_IN_USE`） |
 | POST | `/resources/{id}/reparse` | 重新解析（失败重试 / 解析器升级后重跑） |
 | GET | `/courses` | 课程列表（含单元数与进度） |
 | POST | `/courses` | 建课 |
+| POST | `/courses/from-resource/{rid}` | 一键生成知识库：新建草稿课程并按资料生成知识树（失败不留空课程） |
 | GET | `/courses/{id}` | 课程详情：整棵知识树（章 -> 单元） |
 | GET | `/courses/{id}/units/{unit_id}` | 单元详情：正文 + 先修 / 后继 + 引用资料 |
 | POST | `/courses/{id}/nodes` | 新增章或知识点 |

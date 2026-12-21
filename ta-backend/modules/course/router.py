@@ -231,3 +231,16 @@ def delete_course(course_id: int, session: SessionDep, user: CurrentUser) -> Del
     assert user.id is not None
     service.delete_course(session, course_id, user.id)
     return DeleteResult()
+
+
+@router.post("/from-resource/{resource_id}")
+async def generate_course_from_resource(
+    resource_id: int, session: SessionDep, user: CurrentUser
+) -> CourseDetail:
+    """一步生成：新建一门草稿课程，并让模型按资料草拟知识树（全部待确认）。
+
+    失败时不留空课程；模型调用可能几十秒。
+    """
+    assert user.id is not None
+    course = await service.generate_course_from_resource(session, user.id, str(resource_id))
+    return service.course_detail(session, course)

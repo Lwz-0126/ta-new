@@ -48,11 +48,13 @@ async def upload_resource(
     user: CurrentUser,
     file: UploadFile = File(...),
     title: str = Form(""),
+    generate_kb: bool = Form(False),
 ) -> ResourceSummary:
     """上传资料：multipart 字段 `file` 必填，`title` 可选（不填用文件名）。
 
     解析在后台任务里进行：接口立刻返回 `parsing`（视频是 `imported`），
     前端轮询列表/详情看它变成 `ready` 或 `failed`。
+    `generate_kb=true` 时，解析完成后自动新建一门草稿课程并生成知识树草稿。
     """
     assert user.id is not None
     data = await file.read()
@@ -66,9 +68,18 @@ async def upload_resource(
     )
     if resource.status == ParseStatus.PARSING.value and resource.id is not None:
         # 把当前 Session 的 engine 传进去：生产是全局 engine，测试是临时库
-        background_tasks.add_task(
-            service.parse_resource_by_id, resource.id, session.get_bind()
+        bind = session.get_bind()
+        course_id = (
+            service.create_course_for_resource(session, resource, user.id)
+            if generate_kb
+            else None
         )
+        if course_id is not None:
+            background_tasks.add_task(
+                service.parse_and_generate, resource.id, course_id, user.id, bind
+            )
+        else:
+            background_tasks.add_task(service.parse_resource_by_id, resource.id, bind)
     return service.build_summary(resource)
 
 

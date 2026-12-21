@@ -162,6 +162,7 @@ def course_summary(session: Session, course: Course) -> CourseSummary:
         unit_count=count_units(nodes),
         # 真实进度来自 learner 模块；MVP 恒为 0，页面照样渲染。
         progress=0,
+        generation_error=course.generation_error,
     )
 
 
@@ -173,6 +174,7 @@ def course_detail(session: Session, course: Course) -> CourseDetail:
         description=course.description,
         status=CourseStatus(course.status),
         tree=build_tree(nodes),
+        generation_error=course.generation_error,
     )
 
 
@@ -380,9 +382,37 @@ async def generate_from_resource(
                 )
             )
 
+    course.generation_error = None
     session.commit()
     session.refresh(course)
     return course
+
+
+async def generate_course_from_resource(
+    session: Session, owner_id: int, resource_id: str
+) -> Course:
+    """一步生成：为资料新建一门草稿课程并生成知识树；失败时不留空课程。"""
+    rid = to_id(resource_id)
+    resource = resource_service.get_owned_resource(session, rid or 0, owner_id)
+    if resource.status != "ready" or not resource.parsed_markdown.strip():
+        raise ResourceNotReady()
+
+    course = create_course(
+        session,
+        owner_id,
+        CourseCreate(
+            title=(resource.title or resource.filename or "未命名课程")[:100],
+            description="由资料自动生成的知识库草稿",
+        ),
+    )
+    course_id = course.id or 0
+    try:
+        await generate_from_resource(session, course_id, owner_id, str(resource.id))
+    except Exception:
+        session.rollback()
+        delete_course(session, course_id, owner_id)
+        raise
+    return get_owned_course(session, course_id, owner_id)
 
 
 def set_prerequisites(

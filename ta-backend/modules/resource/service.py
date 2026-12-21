@@ -156,6 +156,64 @@ def parse_resource_by_id(resource_id: int, bind=None) -> None:
         parse_resource(session, resource)
 
 
+def create_course_for_resource(session: Session, resource: Resource, owner_id: int) -> int | None:
+    """为「自动生成知识库」建一门空的草稿课程；视频等不解析的资料返回 None。"""
+    if resource.file_ext in VIDEO_EXTENSIONS:
+        return None
+
+    from modules.course import service as course_service
+    from modules.course.schemas import CourseCreate
+
+    course = course_service.create_course(
+        session,
+        owner_id,
+        CourseCreate(
+            title=(resource.title or resource.filename or "未命名课程")[:100],
+            description="由资料自动生成的知识库草稿",
+        ),
+    )
+    return course.id
+
+
+def _mark_generation_failed(bind, course_id: int, message: str) -> None:
+    """后台生成失败时把原因写到课程上，前端能看到并手动重试。"""
+    from modules.course.models import Course
+
+    with Session(bind) as session:
+        course = session.get(Course, course_id)
+        if course is None:
+            return
+        course.generation_error = message[:500]
+        session.add(course)
+        session.commit()
+
+
+async def parse_and_generate(
+    resource_id: int, course_id: int, owner_id: int, bind=None
+) -> None:
+    """后台任务：先解析资料，再生成知识树草稿（上传时勾选「同时生成」的入口）。"""
+    from core.database import enging
+    from modules.course import service as course_service
+
+    target = bind if bind is not None else enging
+    with Session(target) as session:
+        resource = session.get(Resource, resource_id)
+        if resource is None:
+            return
+        if resource.status == ParseStatus.PARSING.value:
+            parse_resource(session, resource)
+        if resource.status != ParseStatus.READY.value or not resource.parsed_markdown.strip():
+            _mark_generation_failed(target, course_id, "资料解析失败，无法生成知识库")
+            return
+        try:
+            await course_service.generate_from_resource(
+                session, course_id, owner_id, str(resource_id)
+            )
+        except Exception as exc:  # noqa: BLE001 - 后台任务不能把异常抛给接口
+            session.rollback()
+            _mark_generation_failed(target, course_id, f"生成失败：{exc}")
+
+
 def _replace_fragments(session: Session, resource: Resource, markdown: str) -> None:
     """整批重写片段表：先删旧片段，再按 `## ` 切片插入。markdown 为空表示清空。"""
     if resource.id is None:
