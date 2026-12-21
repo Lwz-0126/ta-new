@@ -63,12 +63,13 @@ cd D:\projects\ta-new\ta-backend
 
 已解决：外键（SQLite 连接开启 `PRAGMA foreign_keys=ON`，删除在 service 里显式级联）、
 解析改异步（上传返回 `parsing`，后台任务 + 前端轮询）、节点编辑/删除/解绑/删课程/发布/LLM 生成草稿、
-片段表（`ResourceFragment`）、列表分页与关键词过滤。
+片段表（`ResourceFragment`）、列表分页与关键词过滤；PDF 改用 layout 模式、按页去重、新增 `POST /resources/{id}/reparse`。
 
 仍待处理：
 
 1. **角色**：登录统一返回 `role=admin`，没有真正的角色表。
-2. **PPTX 抽取仍粗**：已按位置排序、去页码、支持表格与组合形状，但页眉/页脚文字、图表/SmartArt 还会进正文。
+2. **PPTX / PDF 抽取仍粗**：PPTX 已按位置排序、去页码、支持表格与组合形状，但页眉/页脚文字、图表/SmartArt 还会进正文；
+   PDF 已用 layout 模式保留行列并去重，但数组图示仍会抽成空格分隔的数字（页面会提示「可能是图示」），建议上传原始 PPTX。
 3. **生成草稿**：需要可用的 OpenAI 配置；课程已有节点时拒绝生成；生成延迟可能几十秒。
 4. 前端 `stores.test.ts` 里 7 个 chat 相关用例是旧债（与 course/resource 无关，合并前已失败）。
 5. 根目录/后端 `ta.db` 不要提交（已在 `.gitignore`）。
@@ -81,7 +82,7 @@ cd D:\projects\ta-new\ta-backend
    `Unable to create process`。真正可用的 3.14 在 `D:\ai\python.exe`（conda）。
 3. **本机 pip 会卡死**（TLS/沙箱问题），但 **Python 的 urllib 正常**。
    装依赖的办法：urllib 查 PyPI → 下 wheel → 解压进 `site-packages`（`ta-backend/.venv` 就是这么来的）。
-4. **端口错了会以为接口没生效**：后端默认 3000，前端 Vite 代理写死 8000。
+4. **端口别搞错**：后端默认 3000，前端 Vite 代理也指向 3000；用 8000 会以为接口没生效。
 5. **测试用 `tests/.runtime/` 而不是 pytest 的 `tmp_path`**：受限环境里系统临时目录会被 ACL 挡住。
 
 ## 八、Git 注意事项
