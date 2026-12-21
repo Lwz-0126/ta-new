@@ -147,3 +147,86 @@ def test_pptx_extraction_orders_text_and_drops_page_numbers():
     assert markdown.index("上面的文字") < markdown.index("下面的文字")
     # 页码数字不能当正文
     assert markdown.split("\n\n", 1)[1].splitlines() == ["上面的文字", "下面的文字"]
+
+
+def _make_pdf(pages: list[str]) -> bytes:
+    """拼一个最小的多页 PDF（只带 Helvetica 文字），给解析测试用。"""
+    objects: dict[int, bytes] = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        3: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    }
+    kids: list[bytes] = []
+    next_id = 4
+    for text in pages:
+        page_id, content_id = next_id, next_id + 1
+        next_id += 2
+        kids.append(f"{page_id} 0 R".encode())
+        content = f"BT /F1 12 Tf 20 100 Td ({text}) Tj ET".encode()
+        objects[page_id] = (
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] "
+            f"/Resources << /Font << /F1 3 0 R >> >> /Contents {content_id} 0 R >>"
+        ).encode()
+        objects[content_id] = (
+            b"<< /Length " + str(len(content)).encode() + b" >>\nstream\n" + content + b"\nendstream"
+        )
+    objects[2] = (
+        b"<< /Type /Pages /Kids [" + b" ".join(kids) + b"] /Count " + str(len(pages)).encode() + b" >>"
+    )
+
+    buf = bytearray(b"%PDF-1.4\n")
+    offsets: dict[int, int] = {}
+    for num in sorted(objects):
+        offsets[num] = len(buf)
+        buf += f"{num} 0 obj\n".encode() + objects[num] + b"\nendobj\n"
+    xref_at = len(buf)
+    buf += f"xref\n0 {len(objects) + 1}\n".encode()
+    buf += b"0000000000 65535 f \n"
+    for num in sorted(objects):
+        buf += f"{offsets[num]:010d} 00000 n \n".encode()
+    buf += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n".encode()
+    return bytes(buf)
+
+
+def test_pdf_prefers_layout_and_skips_duplicate_pages():
+    from pathlib import Path
+
+    from modules.resource.parsers import _extract_pdf_text, _parse_pdf
+
+    class Page:
+        def extract_text(self, extraction_mode=None):
+            if extraction_mode == "layout":
+                return "      21  17\n\n   \n  A 1, A 4  \n"
+            return "21 17\nA 1, A 4"
+
+    text = _extract_pdf_text(Page())
+    lines = text.splitlines()
+    assert lines[0].startswith("      21  17")
+    assert lines[-1] == "  A 1, A 4"
+    assert len(lines) == 2
+
+    class EmptyLayout:
+        def extract_text(self, extraction_mode=None):
+            return "" if extraction_mode == "layout" else "21 17"
+
+    assert _extract_pdf_text(EmptyLayout()) == "21 17"
+
+    runtime = Path(__file__).resolve().parent / ".runtime"
+    runtime.mkdir(parents=True, exist_ok=True)
+    path = runtime / "probe.pdf"
+    path.write_bytes(_make_pdf(["21 17 37", "21 17 37"]))
+    markdown = _parse_pdf(path)
+    assert "## 第 1 页" in markdown
+    assert "## 第 2 页" not in markdown
+
+
+def test_reparse_resource(client, auth):
+    headers = auth()
+    body = upload(client, headers, "again.md", "## 第 1 页\n\n内容".encode("utf-8")).json()
+    wait_ready(client, headers, body["id"])
+
+    response = client.post(f"/resources/{body['id']}/reparse", headers=headers)
+    assert response.status_code == 200
+
+    detail = wait_ready(client, headers, body["id"])
+    assert detail["status"] == "ready"
+    assert len(detail["fragments"]) == 1

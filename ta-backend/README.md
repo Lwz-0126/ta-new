@@ -104,6 +104,7 @@ scripts/                 开发期工具脚本，应用运行时不导入
 | GET | `/resources/{id}` | 资料详情：解析片段（页码 / 时间轴） |
 | GET | `/resources/{id}/content` | 解析出的完整 Markdown（给 Agent） |
 | DELETE | `/resources/{id}` | 删除资料（仍被引用时返回 `RESOURCE_IN_USE`） |
+| POST | `/resources/{id}/reparse` | 重新解析（失败重试 / 解析器升级后重跑） |
 | GET | `/courses` | 课程列表（含单元数与进度） |
 | POST | `/courses` | 建课 |
 | GET | `/courses/{id}` | 课程详情：整棵知识树（章 -> 单元） |

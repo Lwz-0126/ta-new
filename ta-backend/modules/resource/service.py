@@ -124,6 +124,21 @@ def create_resource(
     return parse_resource(session, resource)
 
 
+def reparse_resource(session: Session, resource: Resource) -> Resource:
+    """重新解析：清空旧的解析结果与片段，状态回到 `parsing`，由后台任务接着跑。
+
+    用途：解析失败重试，或解析器升级后重跑（例如 PDF 改成 layout 模式）。
+    """
+    resource.status = ParseStatus.PARSING.value
+    resource.error_message = None
+    resource.parsed_markdown = ""
+    _replace_fragments(session, resource, "")
+    session.add(resource)
+    session.commit()
+    session.refresh(resource)
+    return resource
+
+
 def parse_resource_by_id(resource_id: int, bind=None) -> None:
     """后台任务入口：用独立 Session 解析，避免请求会话已经关闭。
 

@@ -13,6 +13,7 @@ from modules.auth.deps import get_current_user
 from modules.auth.models import User
 from modules.resource import service
 from modules.resource.models import ParseStatus
+from modules.resource.parsers import VIDEO_EXTENSIONS
 from modules.resource.schemas import (
     DeleteResult,
     ResourceContent,
@@ -65,6 +66,26 @@ async def upload_resource(
     )
     if resource.status == ParseStatus.PARSING.value and resource.id is not None:
         # 把当前 Session 的 engine 传进去：生产是全局 engine，测试是临时库
+        background_tasks.add_task(
+            service.parse_resource_by_id, resource.id, session.get_bind()
+        )
+    return service.build_summary(resource)
+
+
+@router.post("/{resource_id}/reparse")
+def reparse_resource(
+    resource_id: int,
+    background_tasks: BackgroundTasks,
+    session: SessionDep,
+    user: CurrentUser,
+) -> ResourceSummary:
+    """重新解析：清掉旧结果后回到 `parsing`，后台重跑（失败重试 / 解析器升级后重跑）。"""
+    assert user.id is not None
+    resource = service.get_owned_resource(session, resource_id, user.id)
+    if resource.file_ext in VIDEO_EXTENSIONS:
+        raise service.UnsupportedFileType("视频没有可解析的文字，不能重新解析")
+    resource = service.reparse_resource(session, resource)
+    if resource.id is not None:
         background_tasks.add_task(
             service.parse_resource_by_id, resource.id, session.get_bind()
         )

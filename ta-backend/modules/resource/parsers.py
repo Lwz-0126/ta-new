@@ -37,12 +37,37 @@ def _parse_text(path: Path) -> str:
     return _read_text(path).strip()
 
 
+def _extract_pdf_text(page: object) -> str:
+    """优先用 layout 模式取文本（保留行列对齐），失败/为空再退回普通模式。
+
+    layout 模式会把行首缩进保留成空格，所以这里只去掉行尾空白与空行。
+    """
+    text = ""
+    try:
+        text = page.extract_text(extraction_mode="layout") or ""  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001 - 老版本 pypdf 没有 layout 模式
+        text = ""
+    if not text.strip():
+        text = page.extract_text() or ""  # type: ignore[attr-defined]
+    lines = [line.rstrip() for line in text.splitlines()]
+    return "\n".join(line for line in lines if line.strip())
+
+
 def _parse_pdf(path: Path) -> str:
+    """按页抽文字。
+
+    - layout 模式保留行列（算法课件里的数组/标注不会再挤成一行）；
+    - 完全相同的页只保留第一次出现（动画帧/重复页）；
+    - 页码仍用真实页号，跳过的页不会让页码错位。
+    """
     pages: list[str] = []
+    seen: set[str] = set()
     for index, page in enumerate(PdfReader(path).pages, start=1):
-        text = (page.extract_text() or "").strip()
-        if text:
-            pages.append(f"{SECTION_PREFIX}第 {index} 页\n\n{text}")
+        text = _extract_pdf_text(page)
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        pages.append(f"{SECTION_PREFIX}第 {index} 页\n\n{text}")
     return "\n\n".join(pages)
 
 
