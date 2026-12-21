@@ -170,3 +170,12 @@ export function deleteDemoResource(resourceId: string): DeleteResult {
   delete localDetails[resourceId];
   return { deleted: true };
 }
+
+/** 演示模式没有真实解析器：重新解析就直接返回当前摘要。 */
+export function reparseDemoResource(resourceId: string): ResourceSummary {
+  const resource = localResources.find((item) => item.id === resourceId);
+  if (!resource) {
+    throw new Error("没有找到这份材料");
+  }
+  return { ...resource };
+}

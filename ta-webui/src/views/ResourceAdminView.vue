@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
 
-import { deleteResource, getResourceContent } from "@/api/resource.ts";
+import { deleteResource, getResourceContent, reparseResource } from "@/api/resource.ts";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import AppModal from "@/components/ui/AppModal.vue";
 import ErrorBanner from "@/components/ui/ErrorBanner.vue";
@@ -32,6 +32,7 @@ const contentOpen = ref(false);
 const contentLoading = ref(false);
 const content = ref<ResourceContent | null>(null);
 const deleteConfirm = ref(false);
+const reparsing = ref(false);
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
 
 const filtered = computed(() =>
@@ -121,6 +122,34 @@ async function removeCurrentResource(): Promise<void> {
     await resources.loadAll(query.value);
   } catch (cause) {
     toast.show(errorMessage(cause, "操作失败"));
+  }
+}
+
+/** 连续数字占比很高时，多半是课件图示里的数组，不是解析坏。 */
+function looksNumeric(text: string): boolean {
+  const tokens = text.split(/\s+/).filter((token) => token.length > 0);
+  if (tokens.length < 6) {
+    return false;
+  }
+  const numeric = tokens.filter((token) => /^[-+]?\d+(?:[.,]\d+)?$/.test(token)).length;
+  return numeric / tokens.length >= 0.6;
+}
+
+async function reparseCurrent(): Promise<void> {
+  if (!detail.value) {
+    return;
+  }
+  reparsing.value = true;
+  try {
+    await reparseResource(detail.value.id);
+    toast.show("已重新提交解析");
+    closeDetail();
+    await resources.loadAll(query.value);
+    schedulePolling();
+  } catch (cause) {
+    toast.show(errorMessage(cause, "操作失败"));
+  } finally {
+    reparsing.value = false;
   }
 }
 
@@ -301,15 +330,17 @@ onUnmounted(() => {
           <input
             ref="fileInput"
             type="file"
-            accept=".ppt,.pptx,.mp4,.mov"
+            accept=".md,.txt,.pdf,.pptx,.srt,.vtt,.mp4,.mov,.m4v,.webm,.mkv,.avi"
             class="block w-full rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-6 text-xs text-slate-500 file:mr-3 file:rounded-md file:border-0 file:bg-slate-900 file:px-3 file:py-1.5 file:text-xs file:text-white"
             @change="pickFile"
           />
-          <span class="mt-1 block text-[10px] text-slate-400">支持 PPT / PPTX / MP4 / MOV</span>
+          <span class="mt-1 block text-[10px] text-slate-400">
+            支持 MD / TXT / PDF / PPTX / SRT / VTT 与视频；课件建议上传原始 PPTX（PDF 对图示/数组还原度差）
+          </span>
         </label>
 
         <p class="text-[11px] leading-5 text-slate-400">
-          上传后进入解析队列；当前后端接口返回 501，演示模式会生成一条“解析中”的材料。
+          上传后先进入「解析中」，页面会自动刷新直到解析完成；PDF 里的图示/数组通常只能抽成带空格的数字文本。
         </p>
 
         <button
@@ -355,7 +386,10 @@ onUnmounted(() => {
                   {{ fragment.locator }}
                 </span>
               </div>
-              <p class="text-xs leading-5 text-slate-600">{{ fragment.text }}</p>
+              <p class="whitespace-pre-wrap text-xs leading-5 text-slate-600">{{ fragment.text }}</p>
+              <p v-if="looksNumeric(fragment.text)" class="mt-1 text-[10px] text-amber-600">
+                数字较多，可能是课件图示里的数组（不是解析错误）
+              </p>
             </div>
           </div>
           <p
@@ -367,6 +401,15 @@ onUnmounted(() => {
         </div>
 
         <div class="flex flex-wrap items-center justify-end gap-2 pt-2">
+          <button
+            v-if="detail.type !== 'video'"
+            type="button"
+            class="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900 disabled:opacity-60"
+            :disabled="reparsing"
+            @click="reparseCurrent"
+          >
+            {{ reparsing ? "重新解析中…" : "重新解析" }}
+          </button>
           <button
             type="button"
             class="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900"

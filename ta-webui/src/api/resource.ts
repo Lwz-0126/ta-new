@@ -57,3 +57,13 @@ export async function deleteResource(resourceId: string): Promise<DeleteResult> 
 
   return request<DeleteResult>(`/resources/${resourceId}`, { method: "DELETE" });
 }
+
+/** 重新解析：失败重试，或解析器升级后重跑。 */
+export async function reparseResource(resourceId: string): Promise<ResourceSummary> {
+  if (demoMode) {
+    const { reparseDemoResource } = await import("@/demo/resources.ts");
+    return reparseDemoResource(resourceId);
+  }
+
+  return request<ResourceSummary>(`/resources/${resourceId}/reparse`, { method: "POST" });
+}
