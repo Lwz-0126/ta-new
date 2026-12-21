@@ -319,6 +319,30 @@ class NewToolTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(blocked2.ok)
         self.assertIn("无法计算", blocked2.content)
 
+    async def test_calculate_rejects_cpu_bomb(self) -> None:
+        """指数/结果位数有上限，9**9**9 这类表达式必须在计算前被拒绝。"""
+        # 9**9 = 3.8 亿，作为指数会触发上限（不会真的去算 9**387420489）。
+        bomb = await self.call("calculate", '{"expression": "9**9**9"}')
+        self.assertTrue(bomb.ok)
+        self.assertIn("无法计算", bomb.content)
+        self.assertIn("指数过大", bomb.content)
+
+        # pow() 走同一套上限校验。
+        bomb2 = await self.call("calculate", '{"expression": "pow(9, 9**9)"}')
+        self.assertTrue(bomb2.ok)
+        self.assertIn("指数过大", bomb2.content)
+
+        # 指数本身合法，但结果位数超过上限。
+        big = await self.call("calculate", '{"expression": "10**5000"}')
+        self.assertTrue(big.ok)
+        self.assertIn("无法计算", big.content)
+        self.assertIn("位数过大", big.content)
+
+        # 三参数模幂（快速幂）不受影响，仍可用。
+        mod = await self.call("calculate", '{"expression": "pow(2, 100, 1000)"}')
+        self.assertTrue(mod.ok)
+        self.assertIn("= 376", mod.content)
+
     async def test_describe_data(self) -> None:
         result = await self.call("describe_data", '{"values": "78,85,90,66,72"}')
         self.assertTrue(result.ok)
@@ -345,6 +369,27 @@ class NewToolTest(unittest.IsolatedAsyncioTestCase):
         result = await self.call("search_lecture_docs", '{"keyword": "教学智能体"}')
         self.assertTrue(result.ok)
         self.assertIn("讲义", result.content)
+
+    async def test_db_failure_logs_real_reason_but_degrades_to_model(self) -> None:
+        """查库失败：日志写真实异常原因（脱敏），返回模型的是可读降级文本。"""
+        with (
+            patch.object(
+                course_bridge,
+                "read_session",
+                side_effect=RuntimeError("sqlite disk I/O secret=abc123 error"),
+            ),
+            self.assertLogs("modules.agent.tools", level="WARNING") as captured,
+        ):
+            result = await self.call("search_course_materials", '{"keyword": "事务"}')
+
+        log_text = "\n".join(captured.output)
+        self.assertIn("RuntimeError", log_text)  # 真实异常类型进了日志
+        self.assertIn("secret=***", log_text)  # 敏感信息已脱敏
+        self.assertNotIn("secret=abc123", log_text)
+        # 返回给模型的仍是降级文本，不含内部异常。
+        self.assertTrue(result.ok)
+        self.assertNotIn("RuntimeError", result.content)
+        self.assertNotIn("secret", result.content)
 
     async def test_recent_sessions_is_user_scoped(self) -> None:
         engine = create_engine(
@@ -761,17 +806,35 @@ class AgentServiceTest(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(info.model, "my-custom-model")
 
-    def test_session_lock_entries_expire(self) -> None:
+    async def test_session_lock_entries_expire(self) -> None:
         service._session_locks.clear()
         try:
             with (
                 patch.object(service, "_LOCK_TTL_SECONDS", -1),
                 patch.object(service, "_LOCK_MAX_ENTRIES", 0),
             ):
-                service._lock_for("old")
-                self.assertIn("old", service._session_locks)
-                service._lock_for("new")
-                self.assertNotIn("old", service._session_locks)
+                # 旧锁进入并退出后处于空闲，last_used 已过期，应被清理。
+                async with service._lock_for("old"):
+                    self.assertIn("old", service._session_locks)
+                async with service._lock_for("new"):
+                    self.assertNotIn("old", service._session_locks)
+        finally:
+            service._session_locks.clear()
+
+    async def test_session_lock_in_use_not_evicted(self) -> None:
+        """正在使用的锁即使超过 TTL 也不能被清理，否则同一会话会出现两把锁。"""
+        service._session_locks.clear()
+        try:
+            with (
+                patch.object(service, "_LOCK_TTL_SECONDS", -1),
+                patch.object(service, "_LOCK_MAX_ENTRIES", 0),
+            ):
+                async with service._lock_for("busy"):
+                    self.assertEqual(service._session_locks["busy"].in_use, 1)
+                    # busy 仍在使用中；触发一次新锁申请，清理必须跳过 busy。
+                    async with service._lock_for("another"):
+                        self.assertIn("busy", service._session_locks)
+                    self.assertIn("busy", service._session_locks)
         finally:
             service._session_locks.clear()
 

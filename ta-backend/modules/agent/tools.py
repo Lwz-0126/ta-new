@@ -4,11 +4,15 @@ Function Calling 的本质：模型不会替你运行 Python 函数，它只返�
 JSON」，真正校验和执行的是后端。所以这里把「给模型的工具定义」和「真实执行函数」收在
 同一个注册表里，便于单独测试。
 
-执行入口统一做四件事：
+执行入口统一做五件事：
 1. 未知工具、参数非法、超时、运行时异常都转成模型可读的文本，而不是让整条 SSE 流中断；
 2. 按注册时的 timeout_ms 做单工具超时，避免一个慢工具拖死整轮对话；
 3. 记录耗时与成功状态，交给 service 写进 AgentRun；
-4. 身份信息只从后端传入的 ctx 拿，模型只填业务参数，不能指定 user_id。
+4. 身份信息只从后端传入的 ctx 拿，模型只填业务参数，不能指定 user_id；
+5. 同步工具（查库、读文件等阻塞 I/O）统一丢进线程池执行，避免拖住整个事件循环。
+
+工具函数分两类：纯计算的 async 工具（如 web_search 内部已用 to_thread）直接 await；
+查库/读文件的同步工具由 execute_tool 调用 asyncio.to_thread，从而不阻塞其他会话。
 """
 
 import asyncio
@@ -190,7 +194,11 @@ async def execute_tool(name: str, raw_args: str, ctx: AgentContext) -> ToolResul
 
     try:
         async with asyncio.timeout(tool.timeout_ms / 1000):
-            output = await tool.func(ctx, args)
+            # 同步工具（查库 / 读文件）丢线程池，不阻塞事件循环；async 工具直接 await。
+            if inspect.iscoroutinefunction(tool.func):
+                output = await tool.func(ctx, args)
+            else:
+                output = await asyncio.to_thread(tool.func, ctx, args)
     except TimeoutError:
         logger.warning("工具 %s 超时（%sms）", name, tool.timeout_ms)
         return _failure(name, started, "执行超时")
@@ -252,7 +260,7 @@ class SearchArgs(BaseModel):
 
 
 @register_tool(SearchArgs, side_effect="read", timeout_ms=5_000)
-async def search_course_materials(ctx: AgentContext, args: SearchArgs) -> str:
+def search_course_materials(ctx: AgentContext, args: SearchArgs) -> str:
     """按关键词检索当前课程的知识点与已解析资料。
 
     当学生询问具体课程概念、定义、例题，或需要引用教材原文时调用；
@@ -274,8 +282,9 @@ async def search_course_materials(ctx: AgentContext, args: SearchArgs) -> str:
             ):
                 mark = f"（{locator}）" if locator else ""
                 real_hits.append(f"【资料·{title}{mark}】{snippet}")
-    except Exception:  # noqa: BLE001 - 工具降级：查库失败时回退演示资料，不暴露内部错误
-        logger.warning("检索真实课程库失败，回退演示资料：%s", _redact("db error"))
+    except Exception as exc:  # noqa: BLE001 - 工具降级：查库失败回退演示资料，不暴露给模型
+        # 真实原因只写日志（脱敏），便于线上排障；返回给模型的仍是降级文本。
+        logger.warning("检索真实课程库失败，回退演示资料：%s", _redact(f"{type(exc).__name__}: {exc}"))
 
     if real_hits:
         return "\n".join(real_hits[:8])
@@ -310,7 +319,7 @@ class FindFragmentArgs(BaseModel):
 
 
 @register_tool(FindFragmentArgs, side_effect="read", timeout_ms=5_000)
-async def find_material_fragment(ctx: AgentContext, args: FindFragmentArgs) -> str:
+def find_material_fragment(ctx: AgentContext, args: FindFragmentArgs) -> str:
     """按关键词检索已解析资料的原文切片，返回页码或时间轴定位。
 
     当学生要引用讲义原文、题目出处或「第几页讲了什么」时调用；返回带定位的片段，
@@ -319,8 +328,8 @@ async def find_material_fragment(ctx: AgentContext, args: FindFragmentArgs) -> s
     try:
         with course_bridge.read_session() as session:
             hits = course_bridge.resource_fragments(session, ctx.user_id, args.keyword)
-    except Exception:  # noqa: BLE001 - 工具降级：查库失败返回可读提示
-        logger.warning("检索资料切片失败：%s", _redact("db error"))
+    except Exception as exc:  # noqa: BLE001 - 工具降级：查库失败返回可读提示
+        logger.warning("检索资料切片失败：%s", _redact(f"{type(exc).__name__}: {exc}"))
         return "资料暂时不可用，请基于已有知识回答，不要编造页码或出处。"
 
     if not hits:
@@ -343,7 +352,7 @@ class LearningPathArgs(BaseModel):
 
 
 @register_tool(LearningPathArgs, side_effect="read", timeout_ms=3_000)
-async def get_learning_path(ctx: AgentContext, args: LearningPathArgs) -> str:
+def get_learning_path(ctx: AgentContext, args: LearningPathArgs) -> str:
     """查看某知识点的先修与后继，帮助学生规划学习顺序。
 
     当学生问「学这个之前要先掌握什么」「接下来学什么」「给我排个顺序」时调用。
@@ -354,8 +363,8 @@ async def get_learning_path(ctx: AgentContext, args: LearningPathArgs) -> str:
             path = course_bridge.learning_path_text(
                 session, ctx.user_id, ctx.course_id, args.unit_id
             )
-    except Exception:  # noqa: BLE001 - 工具降级
-        logger.warning("查询学习路径失败：%s", _redact("db error"))
+    except Exception as exc:  # noqa: BLE001 - 工具降级
+        logger.warning("查询学习路径失败：%s", _redact(f"{type(exc).__name__}: {exc}"))
         path = None
 
     if path is None:
@@ -375,13 +384,38 @@ class CalculateArgs(BaseModel):
     )
 
 
+# 幂运算防护上限：9**9**9 这类表达式会先算出 9**9=3.8 亿，再算 9**3.8 亿而把
+# CPU/内存打满。同步 CPU 计算无法被 asyncio.timeout 打断，必须在计算前拦截。
+_MAX_POW_EXPONENT = 10_000   # 指数绝对值上限
+_MAX_RESULT_BITS = 4_096     # 整数结果位数上限（约 1200 位十进制）
+
+
+def _checked_pow(base: float, exponent: float) -> int | float:
+    """带上限的幂运算：先校验指数，再算，再校验结果位数。"""
+    if isinstance(exponent, bool) or not isinstance(exponent, (int, float)):
+        raise TypeError("指数必须是数字")
+    if abs(exponent) > _MAX_POW_EXPONENT:
+        raise ValueError(f"指数过大（上限 {_MAX_POW_EXPONENT}）")
+    result = base**exponent
+    if isinstance(result, int) and result.bit_length() > _MAX_RESULT_BITS:
+        raise ValueError("计算结果位数过大")
+    return result
+
+
+def _safe_pow(base: float, exponent: float, mod: int | None = None):
+    """pow 的白名单包装：二参数走上限校验；三参数模幂受 mod 限制，无爆炸风险。"""
+    if mod is not None:
+        return pow(base, exponent, mod)
+    return _checked_pow(base, exponent)
+
+
 _ALLOWED_CALC_NAMES = {
     "sqrt": math.sqrt,
     "abs": abs,
     "round": round,
     "min": min,
     "max": max,
-    "pow": pow,
+    "pow": _safe_pow,
     "log": math.log,
     "log10": math.log10,
     "exp": math.exp,
@@ -435,7 +469,7 @@ def _eval_expression(expression: str) -> float:
             if isinstance(node.op, ast.Mod):
                 return left % right
             if isinstance(node.op, ast.Pow):
-                return left ** right
+                return _checked_pow(left, right)
             raise ValueError("不支持的运算符")
         if isinstance(node, ast.UnaryOp):
             operand = evaluate(node.operand)
@@ -461,7 +495,7 @@ def _eval_expression(expression: str) -> float:
 
 
 @register_tool(CalculateArgs, side_effect="read", timeout_ms=2_000)
-async def calculate(ctx: AgentContext, args: CalculateArgs) -> str:
+def calculate(ctx: AgentContext, args: CalculateArgs) -> str:
     """安全的数学计算器：求算术表达式、幂、开方与常见三角/对数函数。
 
     当学生需要算数值、验证公式、比较复杂度量级时调用；不要用它解释概念本身。
@@ -485,7 +519,7 @@ class StatisticsArgs(BaseModel):
 
 
 @register_tool(StatisticsArgs, side_effect="read", timeout_ms=2_000)
-async def describe_data(ctx: AgentContext, args: StatisticsArgs) -> str:
+def describe_data(ctx: AgentContext, args: StatisticsArgs) -> str:
     """描述性统计：给定一组数字，返回个数、均值、中位数、标准差、最值、总和与极差。
 
     当学生需要分析成绩分布、实验数据或题目得分时调用；数据用逗号分隔。
@@ -521,7 +555,7 @@ _DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 
 @register_tool(ConvertBaseArgs, side_effect="read", timeout_ms=2_000)
-async def convert_base(ctx: AgentContext, args: ConvertBaseArgs) -> str:
+def convert_base(ctx: AgentContext, args: ConvertBaseArgs) -> str:
     """进制换算：在二进制、八进制、十进制、十六进制等 2-36 进制之间转换。
 
     当学生问二进制/十六进制转换、位运算或补码表示时调用。
@@ -561,7 +595,7 @@ class SearchLectureArgs(BaseModel):
 
 
 @register_tool(SearchLectureArgs, side_effect="read", timeout_ms=5_000)
-async def search_lecture_docs(ctx: AgentContext, args: SearchLectureArgs) -> str:
+def search_lecture_docs(ctx: AgentContext, args: SearchLectureArgs) -> str:
     """检索项目 PPT-Helper 目录里真实的 Markdown 讲义与文档。
 
     当学生的问题涉及课程讲义原文、章节讲解或项目文档时调用；检索是本地文件读取，
@@ -605,7 +639,7 @@ class RecentSessionsArgs(BaseModel):
 
 
 @register_tool(RecentSessionsArgs, side_effect="read", timeout_ms=3_000)
-async def list_recent_sessions(ctx: AgentContext, args: RecentSessionsArgs) -> str:
+def list_recent_sessions(ctx: AgentContext, args: RecentSessionsArgs) -> str:
     """查看当前用户最近的教学会话标题、绑定模型与更新时间。
 
     当学生问「我之前问过什么」「有哪些历史会话」「我的学习记录」时调用；

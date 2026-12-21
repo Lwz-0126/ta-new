@@ -16,6 +16,7 @@ import re
 import time
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
 from openai import OpenAIError
@@ -169,11 +170,15 @@ class RunStats:
 
 
 # 同一会话的请求串行执行，避免两条消息同时改写 last_response_id 与消息顺序。
-# 这是进程内锁，开发期单 worker 足够；多 worker 部署时需要换成数据库锁或 Redis。
+# 这是进程内锁，仅对单 worker 有效；多 worker 部署时必须换成数据库锁或 Redis 分布式锁，
+# 否则不同进程持有各自的锁，仍会并发写同一会话（详见 README「Agent 模块要点」）。
 @dataclass
 class _SessionLockEntry:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     last_used: float = field(default_factory=time.monotonic)
+    # 正在等待或持有锁的协程数。清理时跳过 in_use>0 的条目，
+    # 否则超长任务持锁期间条目可能被判定过期而删除，导致同一会话出现两把锁。
+    in_use: int = 0
 
 
 _session_locks: dict[str, _SessionLockEntry] = {}
@@ -181,22 +186,36 @@ _LOCK_TTL_SECONDS = 3_600
 _LOCK_MAX_ENTRIES = 1_024
 
 
-def _lock_for(session_id: str) -> asyncio.Lock:
+@asynccontextmanager
+async def _lock_for(session_id: str) -> AsyncIterator[None]:
+    """返回会话锁的上下文管理器，进入时登记 in_use，退出时释放。
+
+    相比直接返回 asyncio.Lock，这里在 acquire 前就 +1、release 后 -1，
+    让清理逻辑能识别「正在使用」的锁，避免误删正在串行执行的会话锁。
+    """
     now = time.monotonic()
+    # 仅在超上限时做一次过期清理；正在使用的锁（in_use>0）一律保留。
     if len(_session_locks) > _LOCK_MAX_ENTRIES:
         expired = [
             key
             for key, entry in _session_locks.items()
-            if now - entry.last_used > _LOCK_TTL_SECONDS
+            if entry.in_use == 0 and now - entry.last_used > _LOCK_TTL_SECONDS
         ]
         for key in expired:
             _session_locks.pop(key, None)
+
     entry = _session_locks.get(session_id)
     if entry is None:
         entry = _SessionLockEntry()
         _session_locks[session_id] = entry
-    entry.last_used = now
-    return entry.lock
+
+    entry.in_use += 1
+    try:
+        async with entry.lock:
+            yield
+    finally:
+        entry.in_use -= 1
+        entry.last_used = time.monotonic()
 
 
 # ── 会话与消息 ────────────────────────────────────────────────────────
@@ -563,15 +582,15 @@ def _row_to_summary(row: AgentRun) -> RunSummary:
     )
 
 
-def _new_context(
-    db: Session,
+def _make_context(
     state: AgentSession,
     user_id: int,
     *,
     unit_id: str | None,
     history: list[dict[str, str]],
 ) -> AgentContext:
-    ctx = AgentContext(
+    """只构造上下文字段，不含提示词；提示词的查库构建由调用方决定同步/异步方式。"""
+    return AgentContext(
         user_id=user_id,
         run_id=uuid.uuid4().hex,
         session_id=state.id,
@@ -581,8 +600,40 @@ def _new_context(
         last_response_id=state.last_response_id,
         history=history,
     )
-    # 在创建上下文时用真实课程数据算一次提示词，审计记录与每轮调用共用同一份。
+
+
+def _new_context(
+    db: Session,
+    state: AgentSession,
+    user_id: int,
+    *,
+    unit_id: str | None,
+    history: list[dict[str, str]],
+) -> AgentContext:
+    """同步构造上下文并构建提示词，供同步测试与内部复用。
+
+    线上请求请走 _new_context_async，避免把课程库查询放在事件循环线程上。
+    """
+    ctx = _make_context(state, user_id, unit_id=unit_id, history=history)
     ctx.instructions = build_teacher_prompt(ctx, db)
+    return ctx
+
+
+async def _new_context_async(
+    db: Session,
+    state: AgentSession,
+    user_id: int,
+    *,
+    unit_id: str | None,
+    history: list[dict[str, str]],
+) -> AgentContext:
+    """线上 async 路径：把提示词的同步查库放进线程池，不阻塞事件循环。
+
+    这里串行 await，db 在到返回前不会被其他协程使用；engine 已配置
+    check_same_thread=False，跨线程只读安全。
+    """
+    ctx = _make_context(state, user_id, unit_id=unit_id, history=history)
+    ctx.instructions = await asyncio.to_thread(build_teacher_prompt, ctx, db)
     return ctx
 
 
@@ -601,7 +652,7 @@ async def send_message(
     async with _lock_for(session_id):
         state = _get_session(db, session_id, user_id)
         history = _recent_history(db, state.id, settings.agent_history_messages)
-        ctx = _new_context(db, state, user_id, unit_id=unit_id, history=history)
+        ctx = await _new_context_async(db, state, user_id, unit_id=unit_id, history=history)
         started = time.perf_counter()
         run = _start_run(db, ctx)
         stats = RunStats()
@@ -668,7 +719,7 @@ async def stream_message(
     async with _lock_for(session_id):
         state = _get_session(db, session_id, user_id)
         history = _recent_history(db, state.id, settings.agent_history_messages)
-        ctx = _new_context(db, state, user_id, unit_id=unit_id, history=history)
+        ctx = await _new_context_async(db, state, user_id, unit_id=unit_id, history=history)
         started = time.perf_counter()
         run = _start_run(db, ctx)
         stats = RunStats()

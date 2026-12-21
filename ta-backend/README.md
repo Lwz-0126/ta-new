@@ -135,7 +135,8 @@ scripts/                 开发期工具脚本，应用运行时不导入
 - 工具统一做超时（默认 5s）与异常降级，失败结果会作为 `function_call_output` 交回模型，不会中断 SSE 流；
 - `previous_response_id` 失效时，后端用最近 `AGENT_HISTORY_MESSAGES` 条消息重放上下文，不依赖模型侧长期保存；
 - SSE 事件固定为 `message.delta`、`tool.started`、`tool.completed`、`run.completed`、`error`；其中 `run.completed` 携带本次运行摘要（模型、调用次数、工具、耗时、token），前端据此展示统计；
-- 同一会话的请求在进程内串行执行，避免并发改写对话指针；多 worker 部署时需替换为分布式锁。
+- 同一会话的请求在进程内串行执行（进程内锁，带引用计数，超长任务持锁期间不会被误清理），避免并发改写对话指针；
+- **部署约束**：会话锁是进程内 `asyncio.Lock`，只对单 worker 有效。多 worker / 多实例部署时各进程持有各自的锁，仍会并发写同一会话的 `last_response_id` 与消息顺序，需替换为数据库锁或 Redis 分布式锁后再横向扩展；当前请按单 worker 运行（`uvicorn main:app` 不加 `--workers`）。
 
 ### 使用真实模型
 
