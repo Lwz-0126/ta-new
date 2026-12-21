@@ -70,9 +70,9 @@ cd D:\projects\ta-new\ta-backend
 
 1. **角色**：登录统一返回 `role=admin`，没有真正的角色表。
 2. **PPTX / PDF 抽取仍粗**：PPTX 已按位置排序、去页码、支持表格与组合形状，但页眉/页脚文字、图表/SmartArt 还会进正文；
-   PDF 已用 layout 模式保留行列并去重，但数组图示仍会抽成空格分隔的数字（页面会提示「可能是图示」），建议上传原始 PPTX。
-3. **生成草稿**：需要可用的 OpenAI 配置（本机 `.env` 的 `OPENAI_API_KEY` 还是占位符，调用会 401，失败原因会写回课程）；
-   课程已有节点时拒绝生成；生成延迟可能几十秒；只取正文前 12000 字。
+   PDF 已用 layout 模式保留行列并去重，但数组图示仍会抽成空格分隔的数字，建议上传原始 PPTX。
+3. **生成草稿**：需要可用的模型配置；课程已有节点时拒绝生成；只取正文前 12000 字。
+   本机已接入 DeepSeek（`.env` 不入库）：生成默认 `deepseek-flash`（约十几秒），`deepseek-v4-pro` 更慢但更强。
 4. 前端 `stores.test.ts` 里 7 个 chat 相关用例是旧债（与 course/resource 无关，合并前已失败）。
 5. 根目录/后端 `ta.db` 不要提交（已在 `.gitignore`）。
 
@@ -84,7 +84,9 @@ cd D:\projects\ta-new\ta-backend
    `Unable to create process`。真正可用的 3.14 在 `D:\ai\python.exe`（conda）。
 3. **本机 pip 会卡死**（TLS/沙箱问题），但 **Python 的 urllib 正常**。
    装依赖的办法：urllib 查 PyPI → 下 wheel → 解压进 `site-packages`（`ta-backend/.venv` 就是这么来的）。
-4. **端口别搞错**：后端默认 3000，前端 Vite 代理也指向 3000；用 8000 会以为接口没生效。
+4. **端口可能被 Windows 保留**：若绑定端口报 WinError 10013，用
+   `netsh interface ipv4 show excludedportrange protocol=tcp` 查看保留段；后端可换 8000 启动，
+   前端在 `.env.local` 设 `VITE_API_PROXY_TARGET=http://127.0.0.1:8000` 即可（`vite.config.ts` 支持覆盖，默认仍是 3000）。
 5. **测试用 `tests/.runtime/` 而不是 pytest 的 `tmp_path`**：受限环境里系统临时目录会被 ACL 挡住。
 
 ## 八、Git 注意事项
