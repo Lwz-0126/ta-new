@@ -8,7 +8,7 @@ import AppIcon from "@/components/ui/AppIcon.vue";
 import ErrorBanner from "@/components/ui/ErrorBanner.vue";
 import { useRecorder } from "@/composables/useRecorder.ts";
 import { useTts } from "@/composables/useTts.ts";
-import { agentBackendMode, demoMode } from "@/config.ts";
+import { agentBackendMode } from "@/config.ts";
 import { useAgentStore } from "@/stores/agent.ts";
 import { useChatStore } from "@/stores/chat.ts";
 import { useCoursesStore } from "@/stores/courses.ts";
@@ -256,12 +256,6 @@ onMounted(async () => {
             class="inline-flex items-center rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700"
           >
             后端 Agent
-          </span>
-          <span
-            v-else-if="demoMode"
-            class="inline-flex items-center rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-700"
-          >
-            演示
           </span>
         </div>
 

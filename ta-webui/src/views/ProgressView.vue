@@ -7,7 +7,6 @@ import AppIcon from "@/components/ui/AppIcon.vue";
 import ErrorBanner from "@/components/ui/ErrorBanner.vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
 import StatusBadge from "@/components/ui/StatusBadge.vue";
-import { demoMode } from "@/config.ts";
 import { useProgressStore } from "@/stores/progress.ts";
 import { useSessionStore } from "@/stores/session.ts";
 import type { CourseProgress } from "@/types/index.ts";
@@ -113,12 +112,6 @@ onMounted(() => {
               >
                 {{ session.isAdmin ? "管理员" : "学习者" }}
               </span>
-              <span
-                v-if="demoMode"
-                class="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] text-amber-700"
-              >
-                演示数据
-              </span>
             </div>
             <p class="mt-1 text-xs text-slate-400">{{ session.username ?? "未登录" }}</p>
           </div>
@@ -221,7 +214,6 @@ onMounted(() => {
         <section class="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
           <div class="flex items-center justify-between border-b border-slate-100 pb-3">
             <h2 class="text-sm font-semibold text-slate-900">知识掌握多维评估</h2>
-            <span class="text-[10px] text-slate-400">{{ demoMode ? "演示评分" : "待接入" }}</span>
           </div>
 
           <template v-if="mastery">
@@ -280,7 +272,6 @@ onMounted(() => {
     <section v-if="recent.length" class="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
       <div class="flex items-center justify-between border-b border-slate-100 pb-3">
         <h2 class="text-sm font-semibold text-slate-900">近期问答与测试历程</h2>
-        <span class="text-[10px] text-slate-400">演示数据</span>
       </div>
       <ul class="divide-y divide-slate-100">
         <li

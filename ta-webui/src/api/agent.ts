@@ -51,7 +51,7 @@ export async function updateSession(
   if (demoMode && !agentBackendMode) {
     return {
       id: sessionId,
-      title: patch.title ?? "演示会话",
+      title: patch.title ?? "新会话",
       course_id: null,
       model: patch.model ?? "demo-tutor",
       created_at: new Date().toISOString(),

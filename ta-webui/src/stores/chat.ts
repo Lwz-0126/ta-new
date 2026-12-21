@@ -21,7 +21,8 @@ import { errorMessage } from "@/utils/errors.ts";
 
 const VOICE_KEY = "ta.voice";
 const SESSION_KEY = "ta.chatSession";
-const MODEL_KEY = "ta.agentModel";
+// 升级到 v2：忽略浏览器里残留的旧默认模型（deepseek-v4-pro），让服务端新默认生效。
+const MODEL_KEY = "ta.agentModel.v2";
 
 function loadVoiceEnabled(): boolean {
   const stored = localStorage.getItem(VOICE_KEY);

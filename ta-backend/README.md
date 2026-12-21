@@ -146,7 +146,8 @@ DeepSeek 示例（**不要提交 `.env`**）：
 ```dotenv
 OPENAI_API_KEY=你的密钥
 OPENAI_BASE_URL=https://api.deepseek.com
-OPENAI_MODEL=deepseek-v4-pro
+OPENAI_MODEL=deepseek-flash
+AGENT_MODELS=deepseek-flash,deepseek-v4-pro
 OPENAI_TOOL_HISTORY=full
 ```
 

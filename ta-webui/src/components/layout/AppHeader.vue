@@ -2,7 +2,6 @@
 import { computed, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
-import { demoMode } from "@/config.ts";
 import { useCoursesStore } from "@/stores/courses.ts";
 import { useSessionStore } from "@/stores/session.ts";
 import { isPathActive } from "@/utils/nav.ts";
@@ -88,13 +87,6 @@ watch(
           <span class="h-1.5 w-1.5 rounded-full bg-emerald-500" />
           <span class="max-w-[180px] truncate">{{ contextTitle }}</span>
         </div>
-
-        <span
-          v-if="demoMode"
-          class="hidden rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 sm:inline-flex"
-        >
-          演示
-        </span>
 
         <ApiStatus />
 

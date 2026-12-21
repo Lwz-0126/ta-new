@@ -121,9 +121,12 @@ export async function bindNodeResource(
   }
 
   const query = locator ? `?locator=${encodeURIComponent(locator)}` : "";
-  return request<BindResult>(`/courses/${courseId}/nodes/${nodeId}/resources/${resourceId}${query}`, {
-    method: "POST",
-  });
+  return request<BindResult>(
+    `/courses/${courseId}/nodes/${nodeId}/resources/${resourceId}${query}`,
+    {
+      method: "POST",
+    },
+  );
 }
 
 /** 导出审阅视图（纯文本 Markdown，需带登录态，所以走 blob）。 */
@@ -165,12 +168,9 @@ export async function publishCourse(courseId: string): Promise<CoursePublic> {
 }
 
 /** 用一份已解析资料让模型生成知识树草稿（课程必须为空；模型调用可能几十秒）。 */
-export async function generateCourse(
-  courseId: string,
-  resourceId: string,
-): Promise<CourseDetail> {
+export async function generateCourse(courseId: string, resourceId: string): Promise<CourseDetail> {
   if (demoMode) {
-    throw new ApiError(400, "演示模式不调用模型，请关闭演示模式后再试");
+    throw new ApiError(400, "当前模式不调用模型，请切换到后端模式后再试");
   }
 
   return request<CourseDetail>(`/courses/${courseId}/generate`, {
@@ -208,10 +208,9 @@ export async function unbindNodeResource(
     return unbindDemoNodeResource(courseId, nodeId, resourceId);
   }
 
-  return request<DeleteResult>(
-    `/courses/${courseId}/nodes/${nodeId}/resources/${resourceId}`,
-    { method: "DELETE" },
-  );
+  return request<DeleteResult>(`/courses/${courseId}/nodes/${nodeId}/resources/${resourceId}`, {
+    method: "DELETE",
+  });
 }
 
 export async function unbindCourseResource(
@@ -240,7 +239,7 @@ export async function getCourseResources(courseId: string): Promise<ResourceRef[
 /** 一步生成知识库：按资料新建草稿课程并生成知识树（全部待确认）。 */
 export async function generateCourseFromResource(resourceId: string): Promise<CourseDetail> {
   if (demoMode) {
-    throw new ApiError(400, "演示模式不调用模型，请关闭演示模式后再试");
+    throw new ApiError(400, "当前模式不调用模型，请切换到后端模式后再试");
   }
 
   return request<CourseDetail>(`/courses/from-resource/${resourceId}`, {

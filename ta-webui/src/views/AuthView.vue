@@ -4,7 +4,6 @@ import { useRoute, useRouter } from "vue-router";
 
 import AppLogo from "@/components/layout/AppLogo.vue";
 import AppIcon, { type IconName } from "@/components/ui/AppIcon.vue";
-import { agentBackendMode, demoMode } from "@/config.ts";
 import { useSessionStore } from "@/stores/session.ts";
 import { useSystemStore } from "@/stores/system.ts";
 import { apiErrorMessage } from "@/utils/errors.ts";
@@ -16,7 +15,6 @@ const system = useSystemStore();
 
 const mode = ref<"login" | "register">("login");
 const submitting = ref(false);
-const enteringDemo = ref(false);
 const errorMessage = ref<string | null>(null);
 const apiOnline = ref(false);
 const form = reactive({ username: "", password: "" });
@@ -73,22 +71,6 @@ async function submit(): Promise<void> {
     showError(apiErrorMessage(error, "登录失败，请稍后重试"));
   } finally {
     submitting.value = false;
-  }
-}
-
-async function enterDemo(): Promise<void> {
-  enteringDemo.value = true;
-  errorMessage.value = null;
-
-  try {
-    await session.enterDemo();
-    await router.replace(next.value);
-  } catch (error) {
-    showError(
-      apiErrorMessage(error, "进入演示模式失败，请稍后重试"),
-    );
-  } finally {
-    enteringDemo.value = false;
   }
 }
 
@@ -238,16 +220,6 @@ onMounted(async () => {
               }}
             </button>
           </form>
-
-          <button
-            v-if="demoMode && !agentBackendMode"
-            type="button"
-            :disabled="enteringDemo || submitting"
-            class="mt-3 flex h-10 w-full items-center justify-center rounded-xl border border-slate-200 bg-white text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-progress disabled:opacity-60"
-            @click="enterDemo"
-          >
-            {{ enteringDemo ? "正在进入…" : "免登录进入演示模式" }}
-          </button>
 
           <div class="mt-6 flex items-center justify-between text-[11px] text-slate-400">
             <span class="flex items-center gap-1.5">

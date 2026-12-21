@@ -732,6 +732,22 @@ class AgentServiceTest(unittest.IsolatedAsyncioTestCase):
             run = service._start_run(self.db, ctx)
             self.assertEqual(run.model, "model-a")
 
+    def test_default_model_is_first_whitelist_entry(self) -> None:
+        with (
+            patch.object(
+                service.settings, "agent_models", "deepseek-flash,deepseek-v4-pro"
+            ),
+            patch.object(service.settings, "openai_model", "deepseek-v4-pro"),
+        ):
+            models = service.list_models()
+            self.assertEqual(
+                [model.id for model in models],
+                ["deepseek-flash", "deepseek-v4-pro"],
+            )
+            self.assertTrue(models[0].is_default)
+            self.assertFalse(models[1].is_default)
+            self.assertEqual(service._resolve_model(None), "deepseek-flash")
+
     def test_custom_model_allowed_without_whitelist(self) -> None:
         with patch.object(service.settings, "agent_models", ""):
             session_id = service.create_session(
