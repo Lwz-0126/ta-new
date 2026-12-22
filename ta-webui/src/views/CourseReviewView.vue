@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
 import AppModal from "@/components/ui/AppModal.vue";
@@ -51,14 +51,44 @@ const courseBindId = ref("");
 
 const deleteConfirm = ref(false);
 const publishConfirm = ref(false);
+const unpublishConfirm = ref(false);
+const courseEditOpen = ref(false);
+const courseSaving = ref(false);
+const courseEditForm = reactive({ title: "", description: "" });
 
 const selectedIsUnit = computed(() => (admin.selected ? isUnitNode(admin.selected) : false));
 const hasNodes = computed(() => admin.outline.length > 0);
 
-onMounted(() => {
-  if (courseId.value) {
-    void admin.load(courseId.value);
+let pollTimer: number | null = null;
+
+function stopPolling(): void {
+  if (pollTimer !== null) {
+    window.clearTimeout(pollTimer);
+    pollTimer = null;
   }
+}
+
+/** 后台生成中时每 3 秒刷新一次，生成完成或失败后自动停下。 */
+function schedulePolling(): void {
+  stopPolling();
+  if (admin.course?.generation_status !== "running") {
+    return;
+  }
+  pollTimer = window.setTimeout(async () => {
+    await admin.load(courseId.value);
+    schedulePolling();
+  }, 3000);
+}
+
+onMounted(async () => {
+  if (courseId.value) {
+    await admin.load(courseId.value);
+    schedulePolling();
+  }
+});
+
+onUnmounted(() => {
+  stopPolling();
 });
 
 async function select(node: NodeSummary): Promise<void> {
@@ -133,6 +163,47 @@ async function submitPublish(): Promise<void> {
   publishConfirm.value = false;
   if (ok) {
     notice.value = "课程已发布。";
+  }
+}
+
+async function submitUnpublish(): Promise<void> {
+  if (!unpublishConfirm.value) {
+    unpublishConfirm.value = true;
+    return;
+  }
+  const ok = await admin.unpublish(courseId.value);
+  unpublishConfirm.value = false;
+  if (ok) {
+    notice.value = "已撤回发布，现在可以继续修改；改动过的知识点需要重新确认。";
+  }
+}
+
+function openCourseEdit(): void {
+  if (!admin.course) {
+    return;
+  }
+  courseEditForm.title = admin.course.title;
+  courseEditForm.description = admin.course.description;
+  courseEditOpen.value = true;
+}
+
+async function submitCourseEdit(): Promise<void> {
+  if (!courseEditForm.title.trim()) {
+    notice.value = "课程标题不能为空";
+    return;
+  }
+  courseSaving.value = true;
+  try {
+    const ok = await admin.updateCourseInfo(courseId.value, {
+      title: courseEditForm.title.trim(),
+      description: courseEditForm.description,
+    });
+    if (ok) {
+      courseEditOpen.value = false;
+      notice.value = "课程信息已保存。";
+    }
+  } finally {
+    courseSaving.value = false;
   }
 }
 
@@ -255,7 +326,14 @@ function exportMarkdown(): void {
         <button
           type="button"
           class="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900"
-          :disabled="admin.saving"
+          @click="openCourseEdit"
+        >
+          编辑信息
+        </button>
+        <button
+          type="button"
+          class="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
+          :disabled="admin.saving || admin.course?.status === 'published'"
           @click="generateOpen = true"
         >
           从资料生成草稿
@@ -276,7 +354,16 @@ function exportMarkdown(): void {
         </button>
         <button
           type="button"
-          class="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-slate-800"
+          class="rounded-md border border-amber-200 bg-white px-3 py-1.5 text-xs font-medium text-amber-700 transition hover:border-amber-300"
+          :disabled="admin.saving || admin.course?.status !== 'published'"
+          @click="submitUnpublish"
+        >
+          {{ unpublishConfirm ? "确认撤回发布" : "撤回发布" }}
+        </button>
+        <button
+          type="button"
+          class="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+          :disabled="admin.course?.status === 'published'"
           @click="addOpen = true"
         >
           新建章 / 知识点
@@ -288,6 +375,19 @@ function exportMarkdown(): void {
     <ErrorBanner v-if="admin.course?.generation_error">
       {{ admin.course.generation_error }}
     </ErrorBanner>
+
+    <p
+      v-if="admin.course?.generation_status === 'running'"
+      class="rounded-lg bg-sky-50 px-3 py-2 text-xs text-sky-700"
+    >
+      正在生成知识树，页面会自动刷新…
+    </p>
+    <p
+      v-if="admin.course?.status === 'published'"
+      class="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700"
+    >
+      课程已发布，内容已锁定；要修改请先点右上角「撤回发布」。
+    </p>
 
     <div class="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-500">
       <span>
@@ -647,6 +747,40 @@ function exportMarkdown(): void {
           @click="submitGenerate"
         >
           {{ admin.saving ? "生成中（可能要几十秒）…" : "开始生成" }}
+        </button>
+      </div>
+    </AppModal>
+
+    <AppModal :open="courseEditOpen" title="编辑课程信息" @close="courseEditOpen = false">
+      <div class="space-y-4">
+        <label class="block">
+          <span class="mb-1.5 block text-xs font-medium text-slate-600">课程标题</span>
+          <input
+            v-model="courseEditForm.title"
+            class="h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm outline-none focus:border-slate-400 focus:bg-white"
+          />
+        </label>
+
+        <label class="block">
+          <span class="mb-1.5 block text-xs font-medium text-slate-600">简介</span>
+          <textarea
+            v-model="courseEditForm.description"
+            rows="4"
+            class="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none focus:border-slate-400 focus:bg-white"
+          />
+        </label>
+
+        <p class="text-[11px] leading-5 text-slate-400">
+          已发布的课程要先撤回发布后才能修改。
+        </p>
+
+        <button
+          type="button"
+          class="flex h-10 w-full items-center justify-center rounded-lg bg-slate-900 text-sm font-medium text-white transition hover:bg-slate-800 disabled:opacity-60"
+          :disabled="courseSaving"
+          @click="submitCourseEdit"
+        >
+          {{ courseSaving ? "保存中…" : "保存" }}
         </button>
       </div>
     </AppModal>

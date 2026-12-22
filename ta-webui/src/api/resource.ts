@@ -1,7 +1,14 @@
 import { demoMode } from "@/config.ts";
 import { ApiError } from "@/types/errors.ts";
-import type { DeleteResult, ResourceContent, ResourceDetail, ResourceSummary } from "@/types/index.ts";
-import { request, requestForm } from "./client.ts";
+import type {
+  DeleteResult,
+  Fragment,
+  FragmentUpdate,
+  ResourceContent,
+  ResourceDetail,
+  ResourceSummary,
+} from "@/types/index.ts";
+import { request, requestBlob, requestForm } from "./client.ts";
 
 export async function listResources(query = ""): Promise<ResourceSummary[]> {
   if (demoMode) {
@@ -73,4 +80,48 @@ export async function reparseResource(resourceId: string): Promise<ResourceSumma
   }
 
   return request<ResourceSummary>(`/resources/${resourceId}/reparse`, { method: "POST" });
+}
+
+/** 取原始文件（带登录态走 blob）；PPTX 等浏览器打不开的格式由前端改为下载。 */
+export async function getResourceFile(resourceId: string): Promise<Blob> {
+  if (demoMode) {
+    const { demoResourceFile } = await import("@/demo/resources.ts");
+    return demoResourceFile(resourceId);
+  }
+
+  return requestBlob(`/resources/${resourceId}/file`);
+}
+
+/** 替换文件：保留资料 id 和课程引用，重新解析。 */
+export async function replaceResourceFile(
+  resourceId: string,
+  file: File,
+): Promise<ResourceSummary> {
+  if (demoMode) {
+    const { replaceDemoResource } = await import("@/demo/resources.ts");
+    return replaceDemoResource(resourceId, file);
+  }
+
+  const form = new FormData();
+  form.append("file", file);
+  return requestForm<ResourceSummary>(`/resources/${resourceId}/file`, form, {
+    method: "PUT",
+  });
+}
+
+/** 人工修正片段（定位 / 文字 / 体裁）。 */
+export async function updateFragment(
+  resourceId: string,
+  fragmentId: string,
+  payload: FragmentUpdate,
+): Promise<Fragment> {
+  if (demoMode) {
+    const { updateDemoFragment } = await import("@/demo/resources.ts");
+    return updateDemoFragment(resourceId, fragmentId, payload);
+  }
+
+  return request<Fragment>(`/resources/${resourceId}/fragments/${fragmentId}`, {
+    method: "PATCH",
+    body: payload,
+  });
 }

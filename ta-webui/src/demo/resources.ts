@@ -1,5 +1,7 @@
 import type {
   DeleteResult,
+  Fragment,
+  FragmentUpdate,
   ResourceContent,
   ResourceDetail,
   ResourceSummary,
@@ -178,4 +180,58 @@ export function reparseDemoResource(resourceId: string): ResourceSummary {
     throw new Error("没有找到这份材料");
   }
   return { ...resource };
+}
+
+/** 演示模式下「打开原件」：用解析全文拼一个文本 Blob。 */
+export function demoResourceFile(resourceId: string): Blob {
+  return new Blob([demoResourceContent(resourceId).parsed_markdown], {
+    type: "text/plain;charset=utf-8",
+  });
+}
+
+export function replaceDemoResource(resourceId: string, file: File): ResourceSummary {
+  const resource = localResources.find((item) => item.id === resourceId);
+  if (!resource) {
+    throw new Error("没有找到这份材料");
+  }
+  const dot = file.name.lastIndexOf(".");
+  const ext = dot >= 0 ? file.name.slice(dot).toLowerCase() : "";
+  const video = /\.(mp4|mov|m4v|webm|mkv|avi)$/i.test(file.name);
+  resource.filename = file.name;
+  resource.file_ext = ext;
+  resource.type = video ? "video" : "ppt";
+  resource.status = video ? "imported" : "ready";
+  resource.size_bytes = file.size;
+  const detail = localDetails[resourceId];
+  if (detail) {
+    detail.filename = file.name;
+    detail.file_ext = ext;
+    detail.type = resource.type;
+    detail.status = resource.status;
+    detail.size_bytes = file.size;
+    detail.fragments = [];
+  }
+  return { ...resource };
+}
+
+export function updateDemoFragment(
+  resourceId: string,
+  fragmentId: string,
+  payload: FragmentUpdate,
+): Fragment {
+  const detail = localDetails[resourceId];
+  const fragment = detail?.fragments.find((item) => item.id === fragmentId);
+  if (!fragment) {
+    throw new Error("没有找到这个片段");
+  }
+  if (payload.locator !== undefined) {
+    fragment.locator = payload.locator;
+  }
+  if (payload.text !== undefined) {
+    fragment.text = payload.text;
+  }
+  if (payload.genre !== undefined) {
+    fragment.genre = payload.genre;
+  }
+  return { ...fragment };
 }

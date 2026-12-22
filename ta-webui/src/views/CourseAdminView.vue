@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from "vue";
+import { onMounted, onUnmounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 
-import { createCourse, deleteCourse, listCourses } from "@/api/course.ts";
+import { createCourse, deleteCourse, listCourses, updateCourse } from "@/api/course.ts";
 import AppModal from "@/components/ui/AppModal.vue";
 import ErrorBanner from "@/components/ui/ErrorBanner.vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
@@ -21,6 +21,55 @@ const createOpen = ref(false);
 const submitting = ref(false);
 const form = reactive({ title: "", description: "" });
 const deleting = ref<string | null>(null);
+const editOpen = ref(false);
+const editId = ref("");
+const savingEdit = ref(false);
+const editForm = reactive({ title: "", description: "" });
+let pollTimer: number | null = null;
+
+function stopPolling(): void {
+  if (pollTimer !== null) {
+    window.clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+}
+
+/** 有课程正在后台生成时，每 3 秒刷新一次列表直到生成结束。 */
+function schedulePolling(): void {
+  stopPolling();
+  if (!courses.value.some((course) => course.generation_status === "running")) {
+    return;
+  }
+  pollTimer = window.setTimeout(() => {
+    void load();
+  }, 3000);
+}
+
+function openEdit(course: CourseSummary): void {
+  editId.value = course.id;
+  editForm.title = course.title;
+  editForm.description = course.description;
+  editOpen.value = true;
+}
+
+async function submitEdit(): Promise<void> {
+  const title = editForm.title.trim();
+  if (!title) {
+    error.value = "请先填写课程标题";
+    return;
+  }
+  savingEdit.value = true;
+  error.value = null;
+  try {
+    await updateCourse(editId.value, { title, description: editForm.description });
+    editOpen.value = false;
+    await load();
+  } catch (cause) {
+    error.value = errorMessage(cause);
+  } finally {
+    savingEdit.value = false;
+  }
+}
 
 async function removeCourse(courseId: string): Promise<void> {
   if (deleting.value !== courseId) {
@@ -46,7 +95,8 @@ async function load(): Promise<void> {
   error.value = null;
 
   try {
-    courses.value = await listCourses();
+    courses.value = await listCourses(true);
+    schedulePolling();
   } catch (cause) {
     error.value = errorMessage(cause);
   } finally {
@@ -83,6 +133,10 @@ async function submitCreate(): Promise<void> {
 
 onMounted(() => {
   void load();
+});
+
+onUnmounted(() => {
+  stopPolling();
 });
 </script>
 
@@ -129,6 +183,10 @@ onMounted(() => {
           <StatusBadge :badge="courseStatusBadge(course.status)" class="shrink-0" />
         </div>
 
+        <p v-if="course.generation_status === 'running'" class="mt-2 text-[11px] leading-5 text-sky-600">
+          正在生成知识树，请稍候…
+        </p>
+
         <p v-if="course.generation_error" class="mt-2 line-clamp-2 text-[11px] leading-5 text-red-500">
           {{ course.generation_error }}
         </p>
@@ -144,11 +202,19 @@ onMounted(() => {
             审阅
           </button>
           <button
+            v-if="course.status === 'published'"
             type="button"
             class="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900"
             @click="router.push(`/knowledge/${course.id}`)"
           >
             查看知识库
+          </button>
+          <button
+            type="button"
+            class="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900"
+            @click="openEdit(course)"
+          >
+            编辑
           </button>
           <button
             type="button"
@@ -173,6 +239,40 @@ onMounted(() => {
     >
       <p class="text-sm text-slate-500">还没有课程，点右上角「新建课程」开始。</p>
     </div>
+
+    <AppModal :open="editOpen" title="编辑课程信息" @close="editOpen = false">
+      <div class="space-y-4">
+        <label class="block">
+          <span class="mb-1.5 block text-xs font-medium text-slate-600">课程标题</span>
+          <input
+            v-model="editForm.title"
+            class="h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm outline-none focus:border-slate-400 focus:bg-white"
+          />
+        </label>
+
+        <label class="block">
+          <span class="mb-1.5 block text-xs font-medium text-slate-600">简介</span>
+          <textarea
+            v-model="editForm.description"
+            rows="4"
+            class="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none focus:border-slate-400 focus:bg-white"
+          />
+        </label>
+
+        <p class="text-[11px] leading-5 text-slate-400">
+          已发布的课程要先在审阅页「撤回发布」后才能修改。
+        </p>
+
+        <button
+          type="button"
+          class="flex h-10 w-full items-center justify-center rounded-lg bg-slate-900 text-sm font-medium text-white transition hover:bg-slate-800 disabled:opacity-60"
+          :disabled="savingEdit"
+          @click="submitEdit"
+        >
+          {{ savingEdit ? "保存中…" : "保存" }}
+        </button>
+      </div>
+    </AppModal>
 
     <AppModal :open="createOpen" title="新建课程" @close="createOpen = false">
       <div class="space-y-4">

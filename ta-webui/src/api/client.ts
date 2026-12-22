@@ -106,7 +106,7 @@ async function fetchResponse(path: string, options: RawOptions): Promise<Respons
     const timedOut = error instanceof DOMException && error.name === "TimeoutError";
     throw new ApiError(
       0,
-      timedOut ? "请求超时，请稍后重试" : "无法连接到 API，确认后端已在 3000 端口启动",
+      timedOut ? "请求超时，请稍后重试" : "无法连接到 API，确认后端服务已启动",
     );
   } finally {
     cleanup();
@@ -143,10 +143,10 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
 export async function requestForm<T>(
   path: string,
   form: FormData,
-  options: Pick<RequestOptions, "signal" | "timeoutMs"> = {},
+  options: Pick<RequestOptions, "signal" | "timeoutMs"> & { method?: HttpMethod } = {},
 ): Promise<T> {
   const response = await fetchResponse(path, {
-    method: "POST",
+    method: options.method ?? "POST",
     body: form,
     signal: options.signal,
     timeoutMs: options.timeoutMs,
@@ -227,7 +227,7 @@ export async function* streamSse(
     if (options.signal?.aborted) {
       throw new ApiError(0, "请求已取消");
     }
-    throw new ApiError(0, "无法连接到 API，确认后端已在 3000 端口启动");
+    throw new ApiError(0, "无法连接到 API，确认后端服务已启动");
   }
 
   if (!response.ok) {

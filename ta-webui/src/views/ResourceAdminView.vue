@@ -1,9 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 
 import { generateCourseFromResource } from "@/api/course.ts";
-import { deleteResource, getResourceContent, reparseResource } from "@/api/resource.ts";
+import {
+  deleteResource,
+  getResourceContent,
+  getResourceFile,
+  reparseResource,
+  replaceResourceFile,
+  updateFragment,
+} from "@/api/resource.ts";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import AppModal from "@/components/ui/AppModal.vue";
 import ErrorBanner from "@/components/ui/ErrorBanner.vue";
@@ -11,7 +18,7 @@ import PageHeader from "@/components/ui/PageHeader.vue";
 import StatusBadge from "@/components/ui/StatusBadge.vue";
 import { useResourcesStore } from "@/stores/resources.ts";
 import { useToastStore } from "@/stores/toast.ts";
-import type { ResourceContent } from "@/types/index.ts";
+import type { Fragment, Genre, ResourceContent } from "@/types/index.ts";
 import { errorMessage } from "@/utils/errors.ts";
 import { genreBadge, resourceStatusBadge } from "@/utils/labels.ts";
 
@@ -38,6 +45,16 @@ const contentLoading = ref(false);
 const content = ref<ResourceContent | null>(null);
 const deleteConfirm = ref(false);
 const reparsing = ref(false);
+const reparseConfirm = ref(false);
+const replacing = ref(false);
+const replaceInput = ref<HTMLInputElement | null>(null);
+const visibleFragmentCount = ref(20);
+const editingFragmentId = ref<string | null>(null);
+const fragmentForm = reactive<{ locator: string; text: string; genre: Genre }>({
+  locator: "",
+  text: "",
+  genre: "讲解",
+});
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
 
 const filtered = computed(() =>
@@ -47,6 +64,12 @@ const filtered = computed(() =>
     return typeMatches && statusMatches;
   }),
 );
+
+const visibleFragments = computed(
+  () => detail.value?.fragments.slice(0, visibleFragmentCount.value) ?? [],
+);
+
+const GENRES: Genre[] = ["讲解", "例题", "习题", "参考", "其他"];
 
 function formatBytes(bytes: number): string {
   if (bytes >= 1024 * 1024) {
@@ -134,10 +157,15 @@ async function reparseCurrent(): Promise<void> {
   if (!detail.value) {
     return;
   }
+  if (!reparseConfirm.value) {
+    reparseConfirm.value = true;
+    return;
+  }
   reparsing.value = true;
   try {
     await reparseResource(detail.value.id);
     toast.show("已重新提交解析");
+    reparseConfirm.value = false;
     closeDetail();
     await resources.loadAll(query.value);
     schedulePolling();
@@ -145,6 +173,120 @@ async function reparseCurrent(): Promise<void> {
     toast.show(errorMessage(cause, "操作失败"));
   } finally {
     reparsing.value = false;
+  }
+}
+
+function locatorAnchor(locator: string): string {
+  const resource = detail.value;
+  if (!resource) {
+    return "";
+  }
+  const ext = (resource.file_ext ?? "").toLowerCase();
+  if (ext === ".pdf" || (resource.filename ?? "").toLowerCase().endsWith(".pdf")) {
+    const match = locator.match(/第\s*(\d+)\s*页/);
+    if (match) {
+      return `#page=${match[1]}`;
+    }
+  }
+  if (resource.type === "video") {
+    const match = locator.match(/(\d{2}):(\d{2}):(\d{2})/);
+    if (match) {
+      return `#t=${Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3])}`;
+    }
+  }
+  return resource.type === "video" ? "#t=0" : "";
+}
+
+async function openOriginal(locator?: string): Promise<void> {
+  if (!detail.value) {
+    return;
+  }
+  const ext = (detail.value.file_ext ?? "").toLowerCase();
+  const inline =
+    ext === ".pdf" ||
+    detail.value.type === "video" ||
+    [".md", ".txt", ".srt", ".vtt"].includes(ext);
+  const win = inline ? window.open("about:blank", "_blank") : null;
+  try {
+    const blob = await getResourceFile(detail.value.id);
+    const url = URL.createObjectURL(blob);
+    if (inline) {
+      const target = url + locatorAnchor(locator ?? "");
+      if (win) {
+        win.location.href = target;
+      } else {
+        window.open(target, "_blank");
+      }
+    } else {
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = detail.value.filename || detail.value.title || "resource";
+      link.click();
+      win?.close();
+      toast.show("该格式浏览器无法直接预览，已开始下载原件");
+    }
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  } catch (cause) {
+    win?.close();
+    toast.show(errorMessage(cause, "打开失败"));
+  }
+}
+
+function pickReplacement(): void {
+  replaceInput.value?.click();
+}
+
+async function onReplaceFile(event: Event): Promise<void> {
+  const target = event.target as HTMLInputElement;
+  const file = target.files?.[0];
+  target.value = "";
+  if (!file || !detail.value) {
+    return;
+  }
+  replacing.value = true;
+  try {
+    await replaceResourceFile(detail.value.id, file);
+    toast.show("已替换文件，正在重新解析");
+    await resources.loadDetail(detail.value.id);
+    await resources.loadAll(query.value);
+    schedulePolling();
+  } catch (cause) {
+    toast.show(errorMessage(cause, "操作失败"));
+  } finally {
+    replacing.value = false;
+  }
+}
+
+function startEditFragment(fragment: Fragment): void {
+  editingFragmentId.value = fragment.id;
+  fragmentForm.locator = fragment.locator ?? "";
+  fragmentForm.text = fragment.text;
+  fragmentForm.genre = fragment.genre;
+}
+
+function cancelEditFragment(): void {
+  editingFragmentId.value = null;
+}
+
+async function saveFragment(): Promise<void> {
+  if (!detail.value || editingFragmentId.value === null) {
+    return;
+  }
+  if (!fragmentForm.text.trim()) {
+    toast.show("片段正文不能为空");
+    return;
+  }
+  try {
+    await updateFragment(detail.value.id, editingFragmentId.value, {
+      locator: fragmentForm.locator,
+      text: fragmentForm.text,
+      genre: fragmentForm.genre,
+    });
+    editingFragmentId.value = null;
+    await resources.loadDetail(detail.value.id);
+    toast.show("片段已保存");
+  } catch (cause) {
+    toast.show(errorMessage(cause, "保存失败"));
   }
 }
 
@@ -204,6 +346,9 @@ async function generateCourseFromCurrent(): Promise<void> {
 async function openDetail(resourceId: string): Promise<void> {
   detailOpen.value = true;
   deleteConfirm.value = false;
+  reparseConfirm.value = false;
+  visibleFragmentCount.value = 20;
+  editingFragmentId.value = null;
 
   try {
     await resources.loadDetail(resourceId);
@@ -215,6 +360,8 @@ async function openDetail(resourceId: string): Promise<void> {
 
 function closeDetail(): void {
   detailOpen.value = false;
+  editingFragmentId.value = null;
+  reparseConfirm.value = false;
   resources.clearDetail();
 }
 
@@ -283,6 +430,7 @@ onUnmounted(() => {
         <option value="all">全部状态</option>
         <option value="ready">解析完成</option>
         <option value="parsing">解析中</option>
+        <option value="imported">已导入（视频等）</option>
         <option value="failed">解析失败</option>
       </select>
       <span class="ml-auto text-[11px] text-slate-400">共 {{ filtered.length }} 份材料</span>
@@ -405,21 +553,95 @@ onUnmounted(() => {
         <ErrorBanner v-if="detail.parse_error">{{ detail.parse_error }}</ErrorBanner>
 
         <div>
-          <p class="mb-2 text-[11px] font-medium text-slate-400">解析片段</p>
+          <div class="mb-2 flex items-center justify-between gap-2">
+            <p class="text-[11px] font-medium text-slate-400">解析片段</p>
+            <span
+              v-if="detail.fragments.length > visibleFragmentCount"
+              class="text-[10px] text-slate-400"
+            >
+              已显示 {{ visibleFragmentCount }} / {{ detail.fragments.length }}
+            </span>
+          </div>
           <div v-if="detail.fragments.length" class="space-y-2">
             <div
-              v-for="fragment in detail.fragments"
+              v-for="fragment in visibleFragments"
               :key="fragment.id"
               class="rounded-xl border border-slate-200 bg-slate-50/60 p-3"
             >
-              <div class="mb-1 flex items-center gap-2">
+              <div class="mb-1 flex flex-wrap items-center gap-2">
                 <StatusBadge :badge="genreBadge(fragment.genre)" />
                 <span v-if="fragment.locator" class="text-[10px] text-slate-400">
                   {{ fragment.locator }}
                 </span>
+                <span class="ml-auto flex items-center gap-1">
+                  <button
+                    v-if="fragment.locator"
+                    type="button"
+                    class="rounded border border-slate-200 px-1.5 py-0.5 text-[10px] text-slate-400 transition hover:border-slate-300 hover:text-slate-700"
+                    @click="openOriginal(fragment.locator)"
+                  >
+                    打开原页
+                  </button>
+                  <button
+                    v-if="detail.status === 'ready' && editingFragmentId !== fragment.id"
+                    type="button"
+                    class="rounded border border-slate-200 px-1.5 py-0.5 text-[10px] text-slate-400 transition hover:border-slate-300 hover:text-slate-700"
+                    @click="startEditFragment(fragment)"
+                  >
+                    编辑
+                  </button>
+                </span>
               </div>
-              <p class="whitespace-pre-wrap text-xs leading-5 text-slate-600">{{ fragment.text }}</p>
+
+              <div v-if="editingFragmentId === fragment.id" class="space-y-2">
+                <div class="flex flex-wrap items-center gap-2">
+                  <select
+                    v-model="fragmentForm.genre"
+                    class="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-600 outline-none focus:border-slate-400"
+                  >
+                    <option v-for="genre in GENRES" :key="genre" :value="genre">
+                      {{ genre }}
+                    </option>
+                  </select>
+                  <input
+                    v-model="fragmentForm.locator"
+                    placeholder="定位，如 第 3 页 / 00:03:20–00:06:10"
+                    class="h-8 min-w-[200px] flex-1 rounded-lg border border-slate-200 bg-white px-2 text-xs outline-none focus:border-slate-400"
+                  />
+                  <button
+                    type="button"
+                    class="h-8 rounded-md bg-slate-900 px-3 text-xs font-medium text-white transition hover:bg-slate-800"
+                    @click="saveFragment"
+                  >
+                    保存
+                  </button>
+                  <button
+                    type="button"
+                    class="h-8 rounded-md border border-slate-200 px-3 text-xs font-medium text-slate-600 transition hover:border-slate-300"
+                    @click="cancelEditFragment"
+                  >
+                    取消
+                  </button>
+                </div>
+                <textarea
+                  v-model="fragmentForm.text"
+                  rows="4"
+                  class="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs leading-5 outline-none focus:border-slate-400"
+                />
+              </div>
+              <p v-else class="whitespace-pre-wrap text-xs leading-5 text-slate-600">
+                {{ fragment.text }}
+              </p>
             </div>
+
+            <button
+              v-if="detail.fragments.length > visibleFragmentCount"
+              type="button"
+              class="w-full rounded-lg border border-dashed border-slate-300 py-2 text-xs text-slate-500 transition hover:border-slate-400 hover:text-slate-700"
+              @click="visibleFragmentCount += 20"
+            >
+              显示更多（还有 {{ detail.fragments.length - visibleFragmentCount }} 段）
+            </button>
           </div>
           <p
             v-else
@@ -430,6 +652,28 @@ onUnmounted(() => {
         </div>
 
         <div class="flex flex-wrap items-center justify-end gap-2 pt-2">
+          <input
+            ref="replaceInput"
+            type="file"
+            class="hidden"
+            accept=".md,.txt,.pdf,.pptx,.srt,.vtt,.mp4,.mov,.m4v,.webm,.mkv,.avi"
+            @change="onReplaceFile"
+          />
+          <button
+            type="button"
+            class="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900"
+            @click="openOriginal()"
+          >
+            打开原件
+          </button>
+          <button
+            type="button"
+            class="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900 disabled:opacity-60"
+            :disabled="replacing || detail.status === 'parsing'"
+            @click="pickReplacement"
+          >
+            {{ replacing ? "替换中…" : "替换文件" }}
+          </button>
           <button
             v-if="detail.type !== 'video' && detail.status === 'ready'"
             type="button"
@@ -446,9 +690,16 @@ onUnmounted(() => {
             :disabled="reparsing"
             @click="reparseCurrent"
           >
-            {{ reparsing ? "重新解析中…" : "重新解析" }}
+            {{
+              reparsing
+                ? "重新解析中…"
+                : reparseConfirm
+                  ? "确认覆盖重解析"
+                  : "重新解析"
+            }}
           </button>
           <button
+            v-if="detail.type !== 'video'"
             type="button"
             class="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900"
             @click="openContent"
@@ -468,6 +719,9 @@ onUnmounted(() => {
             {{ deleteConfirm ? "确认删除" : "删除这份材料" }}
           </button>
         </div>
+        <p v-if="reparseConfirm" class="text-right text-[11px] text-amber-600">
+          重新解析会覆盖所有手工修改过的片段，再点一次「确认覆盖重解析」继续。
+        </p>
       </div>
     </AppModal>
 

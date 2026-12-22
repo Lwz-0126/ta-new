@@ -5,6 +5,7 @@ import type {
   CoursePublic,
   CourseSummary,
   CourseTreeNode,
+  CourseUpdate,
   DeleteResult,
   NodeCreate,
   NodeDetail,
@@ -227,7 +228,8 @@ export function getDemoCourseDetail(courseId: string): CourseDetail | null {
 export function createDemoCourse(payload: CourseCreate): CoursePublic {
   const id = crypto.randomUUID();
   const description = payload.description ?? "";
-  const status = payload.status ?? "draft";
+  // 和服务端一致：新建课程一律草稿，必须审阅后才能发布。
+  const status = "draft";
   const course: CourseSummary = { id, title: payload.title, description, status, unit_count: 0, progress: 0 };
   localCourses = [course, ...localCourses];
   localDetails[id] = { id, title: payload.title, description, status, tree: [] };
@@ -435,6 +437,9 @@ export function publishDemoCourse(courseId: string): CoursePublic {
     }
   };
   walk(detail.tree);
+  if (nodes.length === 0) {
+    throw new Error("课程还没有任何知识点，不能发布");
+  }
 
   const pending = nodes.filter((node) => (reviewState.get(node.id) ?? "draft") !== "approved");
   if (pending.length > 0) {
@@ -445,6 +450,31 @@ export function publishDemoCourse(courseId: string): CoursePublic {
   if (summary) {
     summary.status = "published";
   }
+  return { id: detail.id, title: detail.title, description: detail.description, status: detail.status };
+}
+
+export function updateDemoCourse(courseId: string, payload: CourseUpdate): CoursePublic {
+  const detail = detailOf(courseId);
+  const summary = localCourses.find((course) => course.id === courseId);
+  if (summary?.status === "published") {
+    throw new Error("课程已发布，请先撤回发布再修改");
+  }
+  if (payload.title !== undefined) {
+    detail.title = payload.title;
+    if (summary) summary.title = payload.title;
+  }
+  if (payload.description !== undefined) {
+    detail.description = payload.description;
+    if (summary) summary.description = payload.description;
+  }
+  return { id: detail.id, title: detail.title, description: detail.description, status: detail.status };
+}
+
+export function unpublishDemoCourse(courseId: string): CoursePublic {
+  const detail = detailOf(courseId);
+  detail.status = "draft";
+  const summary = localCourses.find((course) => course.id === courseId);
+  if (summary) summary.status = "draft";
   return { id: detail.id, title: detail.title, description: detail.description, status: detail.status };
 }
 

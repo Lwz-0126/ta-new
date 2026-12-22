@@ -6,6 +6,7 @@ import type {
   CourseDetail,
   CoursePublic,
   CourseSummary,
+  CourseUpdate,
   DeleteResult,
   NodeCreate,
   NodeDetail,
@@ -17,16 +18,23 @@ import type {
 } from "@/types/index.ts";
 import { request, requestBlob } from "./client.ts";
 
-export async function listCourses(): Promise<CourseSummary[]> {
+function draftsQuery(includeDrafts: boolean): string {
+  return includeDrafts ? "?include_drafts=true" : "";
+}
+
+export async function listCourses(includeDrafts = false): Promise<CourseSummary[]> {
   if (demoMode) {
     const { listDemoCourses } = await import("@/demo/courses.ts");
     return listDemoCourses();
   }
 
-  return request<CourseSummary[]>("/courses");
+  return request<CourseSummary[]>(`/courses${draftsQuery(includeDrafts)}`);
 }
 
-export async function getCourse(courseId: string): Promise<CourseDetail> {
+export async function getCourse(
+  courseId: string,
+  includeDrafts = false,
+): Promise<CourseDetail> {
   if (demoMode) {
     const { getDemoCourseDetail } = await import("@/demo/courses.ts");
     const course = getDemoCourseDetail(courseId);
@@ -36,10 +44,14 @@ export async function getCourse(courseId: string): Promise<CourseDetail> {
     return course;
   }
 
-  return request<CourseDetail>(`/courses/${courseId}`);
+  return request<CourseDetail>(`/courses/${courseId}${draftsQuery(includeDrafts)}`);
 }
 
-export async function getUnit(courseId: string, unitId: string): Promise<UnitDetail> {
+export async function getUnit(
+  courseId: string,
+  unitId: string,
+  includeDrafts = false,
+): Promise<UnitDetail> {
   if (demoMode) {
     const { demoUnits } = await import("@/demo/units.ts");
     const unit = demoUnits[unitId];
@@ -49,17 +61,22 @@ export async function getUnit(courseId: string, unitId: string): Promise<UnitDet
     return { ...unit };
   }
 
-  return request<UnitDetail>(`/courses/${courseId}/units/${unitId}`);
+  return request<UnitDetail>(
+    `/courses/${courseId}/units/${unitId}${draftsQuery(includeDrafts)}`,
+  );
 }
 
 /** L1/L2 大纲：只有结构 + 审阅状态，不含正文（审阅页用它渲染左侧树）。 */
-export async function getOutline(courseId: string): Promise<NodeSummary[]> {
+export async function getOutline(
+  courseId: string,
+  includeDrafts = false,
+): Promise<NodeSummary[]> {
   if (demoMode) {
     const { demoOutline } = await import("@/demo/courses.ts");
     return demoOutline(courseId);
   }
 
-  return request<NodeSummary[]>(`/courses/${courseId}/outline`);
+  return request<NodeSummary[]>(`/courses/${courseId}/outline${draftsQuery(includeDrafts)}`);
 }
 
 export async function createCourse(payload: CourseCreate): Promise<CoursePublic> {
@@ -130,14 +147,45 @@ export async function bindNodeResource(
 }
 
 /** 导出审阅视图（纯文本 Markdown，需带登录态，所以走 blob）。 */
-export async function getKnowledgeMarkdown(courseId: string): Promise<string> {
+export async function getKnowledgeMarkdown(
+  courseId: string,
+  includeDrafts = false,
+): Promise<string> {
   if (demoMode) {
     const { demoKnowledgeMarkdown } = await import("@/demo/courses.ts");
     return demoKnowledgeMarkdown(courseId);
   }
 
-  const blob = await requestBlob(`/courses/${courseId}/knowledge.md`);
+  const blob = await requestBlob(
+    `/courses/${courseId}/knowledge.md${draftsQuery(includeDrafts)}`,
+  );
   return blob.text();
+}
+
+/** 修改课程标题 / 简介（已发布课程要先撤回发布）。 */
+export async function updateCourse(
+  courseId: string,
+  payload: CourseUpdate,
+): Promise<CoursePublic> {
+  if (demoMode) {
+    const { updateDemoCourse } = await import("@/demo/courses.ts");
+    return updateDemoCourse(courseId, payload);
+  }
+
+  return request<CoursePublic>(`/courses/${courseId}`, {
+    method: "PATCH",
+    body: payload,
+  });
+}
+
+/** 撤回发布：课程回到草稿，之后可以继续修改。 */
+export async function unpublishCourse(courseId: string): Promise<CoursePublic> {
+  if (demoMode) {
+    const { unpublishDemoCourse } = await import("@/demo/courses.ts");
+    return unpublishDemoCourse(courseId);
+  }
+
+  return request<CoursePublic>(`/courses/${courseId}/unpublish`, { method: "POST" });
 }
 
 /** 审阅时修正节点（只改给出的字段）。 */
@@ -227,13 +275,18 @@ export async function unbindCourseResource(
   });
 }
 
-export async function getCourseResources(courseId: string): Promise<ResourceRef[]> {
+export async function getCourseResources(
+  courseId: string,
+  includeDrafts = false,
+): Promise<ResourceRef[]> {
   if (demoMode) {
     const { demoCourseResources } = await import("@/demo/courses.ts");
     return demoCourseResources(courseId);
   }
 
-  return request<ResourceRef[]>(`/courses/${courseId}/resources`);
+  return request<ResourceRef[]>(
+    `/courses/${courseId}/resources${draftsQuery(includeDrafts)}`,
+  );
 }
 
 /** 一步生成知识库：按资料新建草稿课程并生成知识树（全部待确认）。 */

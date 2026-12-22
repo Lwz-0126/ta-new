@@ -116,6 +116,7 @@ export interface CourseSummary {
   unit_count: number;
   progress: number;
   generation_error?: string | null;
+  generation_status?: string | null;
 }
 
 export interface CourseDetail {
@@ -125,6 +126,7 @@ export interface CourseDetail {
   status: CourseStatus;
   tree: CourseTreeNode[];
   generation_error?: string | null;
+  generation_status?: string | null;
 }
 
 export type ResourceType = "ppt" | "video";
@@ -186,9 +188,19 @@ export interface Fragment {
   genre: Genre;
 }
 
+/** 人工修正片段：只传要改的字段。 */
+export interface FragmentUpdate {
+  locator?: string;
+  text?: string;
+  genre?: Genre;
+}
+
 export interface ResourceSummary {
   id: string;
   title: string;
+  /** 原始文件名 / 后缀：用于「打开原件」判断预览还是下载。 */
+  filename?: string;
+  file_ext?: string;
   type: ResourceType;
   status: ResourceStatus;
   size_bytes: number;
@@ -226,12 +238,19 @@ export interface CoursePublic {
   description: string;
   status: CourseStatus;
   generation_error?: string | null;
+  generation_status?: string | null;
 }
 
 export interface CourseCreate {
   title: string;
   description?: string;
   status?: CourseStatus;
+}
+
+/** 修改课程基本信息；只传要改的字段。 */
+export interface CourseUpdate {
+  title?: string;
+  description?: string;
 }
 
 export type ReviewStatus = "draft" | "approved";
