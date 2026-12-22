@@ -70,8 +70,8 @@ PPTX 图表/SmartArt/讲稿备注/页眉页脚过滤，PDF 重复页眉页脚与
 「解析中 / 生成中」任务标成失败并写明原因。
 前端已补：课程与资料列表的搜索 / 加载更多；审阅页可编辑节点的先修、同层排序与主要来源资料。
 生成草稿时模型会同时产出**难度、先修关系、资料定位**（后继由先修自动推导，资料定位落成
-`NodeResource.locator`）；生成模型可用 `GENERATION_MODEL` 单独指定（质量优先 `deepseek-v4-pro`，
-单次超时 `GENERATION_TIMEOUT_SECONDS`，默认 180 秒）。
+`NodeResource.locator`）；生成模型可用 `GENERATION_MODEL` 单独指定（DeepSeek 当前最强是
+`deepseek-flash`，即 V4.1 Flash；单次超时 `GENERATION_TIMEOUT_SECONDS`，默认 180 秒）。
 新接口：`PATCH /courses/{id}`、`POST /courses/{id}/unpublish`、`PUT/GET /resources/{id}/file`、
 `PATCH /resources/{id}/fragments/{fid}`。
 
@@ -81,7 +81,8 @@ PPTX 图表/SmartArt/讲稿备注/页眉页脚过滤，PDF 重复页眉页脚与
 2. **仍抽不到的**：PDF 里的图表 / SmartArt 是图片，纯文本抽取拿不到（需要 OCR/视觉模型）；
    扫描件同样；`.docx` 未支持；视频仍只有「已导入」。
 3. **生成草稿**：需要可用的模型配置；课程已有节点时拒绝生成；只取正文前 12000 字。
-   本机已接入 DeepSeek（`.env` 不入库）：生成默认 `deepseek-flash`（约十几秒），`deepseek-v4-pro` 更慢但更强。
+   本机已接入 DeepSeek（`.env` 不入库）：生成使用 `deepseek-flash`（即 V4.1 Flash，已强于 V4 Pro；
+   `deepseek-v4-pro` 已进入下线/路由阶段）；单次生成约十几秒到几十秒。
 4. 前端 `stores.test.ts` 里 7 个 chat 相关用例是旧债（与 course/resource 无关，合并前已失败）。
 5. 根目录/后端 `ta.db` 不要提交（已在 `.gitignore`）。
 

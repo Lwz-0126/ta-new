@@ -37,7 +37,7 @@ class Settings(BaseSettings):
     # OpenAI 模型调用（agent 模块使用）
     openai_api_key: str
     openai_model: str = "gpt-4.1"
-    # 知识树生成使用的模型；留空沿用 openai_model（DeepSeek 可选 deepseek-v4-pro / deepseek-flash）
+    # 知识树生成使用的模型；留空沿用 openai_model（DeepSeek 当前推荐 deepseek-flash，即 V4.1 Flash）
     generation_model: str = ""
     # 单次知识树生成调用的超时（秒）
     generation_timeout_seconds: int = 180

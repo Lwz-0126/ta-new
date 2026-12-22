@@ -44,7 +44,7 @@ dev
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | Token 有效期，单位为分钟 | `1440` |
 | `OPENAI_API_KEY` | 模型 API 密钥（OpenAI / DeepSeek 等），供智能体模块调用大模型 | **必填** |
 | `OPENAI_MODEL` | 默认模型名 | `gpt-4.1` |
-| `GENERATION_MODEL` | 知识树生成专用模型；留空沿用 `OPENAI_MODEL`（质量优先可用 `deepseek-v4-pro`，更快用 `deepseek-flash`） | 空 |
+| `GENERATION_MODEL` | 知识树生成专用模型；留空沿用 `OPENAI_MODEL`（DeepSeek 用 `deepseek-flash`，即 V4.1 Flash，当前强于 V4 Pro） | 空 |
 | `GENERATION_TIMEOUT_SECONDS` | 单次知识树生成调用的超时，单位秒 | `180` |
 | `AGENT_MODELS` | 前端可切换模型白名单，英文逗号分隔；留空时允许任意模型 id（本地自由切换） | 空 |
 | `OPENAI_BASE_URL` | 兼容 Responses API 的中转地址，例如 DeepSeek | 空，使用官方地址 |
@@ -157,8 +157,8 @@ DeepSeek 示例（**不要提交 `.env`**）：
 OPENAI_API_KEY=你的密钥
 OPENAI_BASE_URL=https://api.deepseek.com
 OPENAI_MODEL=deepseek-flash
-# 生成知识树草稿单独用更强的模型（更慢）；不填则沿用 OPENAI_MODEL
-GENERATION_MODEL=deepseek-v4-pro
+# 生成知识树草稿单独用更强的模型（V4.1 Flash，已强于 V4 Pro）；不填则沿用 OPENAI_MODEL
+GENERATION_MODEL=deepseek-flash
 AGENT_MODELS=deepseek-flash,deepseek-v4-pro
 OPENAI_TOOL_HISTORY=full
 ```
