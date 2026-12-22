@@ -328,6 +328,118 @@ def test_parse_draft_tolerates_code_fence():
     assert tree.chapters[0].title == "第 1 章"
 
 
+def test_parse_draft_cleans_prerequisites_and_clamps_difficulty():
+    from modules.course import generator
+
+    text = """
+    {
+      "chapters": [
+        {
+          "title": "第 1 章",
+          "summary": "",
+          "difficulty": 9,
+          "units": [
+            {"key": "u1", "title": "A", "summary": "", "content_md": "", "difficulty": 0, "prerequisites": ["u2", "u1", "missing"], "locator": ""},
+            {"key": "u2", "title": "B", "summary": "", "content_md": "", "difficulty": 7, "prerequisites": ["u1", "u2"], "locator": ""}
+          ]
+        },
+        {
+          "title": "第 2 章",
+          "summary": "",
+          "difficulty": -2,
+          "units": [
+            {"key": "u1", "title": "C", "summary": "", "content_md": "", "difficulty": 3, "prerequisites": ["u2"], "locator": ""}
+          ]
+        }
+      ]
+    }
+    """
+    tree = generator.parse_draft(text)
+    assert tree.chapters[0].difficulty == 5
+    assert tree.chapters[1].difficulty == 1
+    first, second = tree.chapters[0].units
+    assert first.difficulty == 1
+    assert second.difficulty == 5
+    # 先修只能引用更早出现、真实存在的 key
+    assert first.prerequisites == []
+    assert second.prerequisites == ["u1"]
+    # 重复 key 自动改名，但不会丢失已有引用
+    third = tree.chapters[1].units[0]
+    assert third.key == "u2-1"
+    assert third.prerequisites == ["u2"]
+    assert third.difficulty == 3
+
+    # 模型偶尔会把这些字段写成字符串 / null，不能因此让整次生成失败
+    loose = generator.parse_draft(
+        '{"chapters":[{"title":"章","difficulty":"4","units":['
+        '{"key":"u1","title":"A","difficulty":"高","prerequisites":"u0,u2","locator":null}]}]}'
+    )
+    assert loose.chapters[0].difficulty == 4
+    assert loose.chapters[0].units[0].difficulty == 2
+    assert loose.chapters[0].units[0].prerequisites == []
+    assert loose.chapters[0].units[0].locator == ""
+
+
+def test_generated_course_applies_ai_fields(client, auth, monkeypatch):
+    from modules.course import generator
+
+    async def fake_generate(markdown, *, title):
+        return generator.parse_draft(
+            """
+            {"chapters":[{"title":"第 1 章","summary":"章摘要","difficulty":2,"units":[
+              {"key":"u1","title":"数组","summary":"","content_md":"正文","difficulty":1,"prerequisites":[],"locator":"第 1 页"},
+              {"key":"u2","title":"链表","summary":"","content_md":"正文2","difficulty":4,"prerequisites":["u1"],"locator":"第 1 页"}
+            ]}]}
+            """
+        )
+
+    monkeypatch.setattr(generator, "generate_tree", fake_generate)
+
+    headers = auth()
+    course_id = create_course(client, headers)
+    resource = client.post(
+        "/resources",
+        headers=headers,
+        files={"file": ("gen.md", "## 第 1 页\n\n内容".encode("utf-8"), "text/markdown")},
+    ).json()
+    for _ in range(50):
+        detail = client.get(f"/resources/{resource['id']}", headers=headers).json()
+        if detail["status"] != "parsing":
+            break
+        time.sleep(0.05)
+
+    response = client.post(
+        f"/courses/{course_id}/generate",
+        headers=headers,
+        json={"resource_id": resource["id"]},
+    )
+    assert response.status_code == 200, response.text
+
+    outline = client.get(
+        f"/courses/{course_id}/outline", headers=headers, params=ADMIN
+    ).json()
+    chapter = outline[0]
+    assert chapter["difficulty"] == 2
+    by_title = {node["title"]: node for node in chapter["children"]}
+    assert by_title["数组"]["difficulty"] == 1
+    assert by_title["链表"]["difficulty"] == 4
+
+    lian = client.get(
+        f"/courses/{course_id}/units/{by_title['链表']['id']}",
+        headers=headers,
+        params=ADMIN,
+    ).json()
+    assert lian["prerequisites"] == [by_title["数组"]["id"]]
+    assert any(ref["locator"] == "第 1 页" for ref in lian["resources"])
+
+    shuzu = client.get(
+        f"/courses/{course_id}/units/{by_title['数组']['id']}",
+        headers=headers,
+        params=ADMIN,
+    ).json()
+    assert shuzu["successors"] == [by_title["链表"]["id"]]
+
+
 def test_generate_draft_from_resource(client, auth, monkeypatch):
     from modules.course import generator
 

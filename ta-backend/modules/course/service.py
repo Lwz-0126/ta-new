@@ -473,6 +473,7 @@ async def generate_from_resource(
         if not draft.chapters:
             raise generator.GenerationFailed("模型没有生成任何章节")
 
+        created_units: list[tuple[generator.DraftUnit, KnowledgeNode]] = []
         for chapter_index, chapter_data in enumerate(draft.chapters):
             chapter = KnowledgeNode(
                 course_id=course_id,
@@ -480,7 +481,7 @@ async def generate_from_resource(
                 order_index=chapter_index,
                 title=chapter_data.title.strip() or "未命名章节",
                 summary=chapter_data.summary.strip(),
-                difficulty=2,
+                difficulty=max(1, min(5, chapter_data.difficulty)),
                 source_resource_id=resource.id,
                 review_status=ReviewStatus.DRAFT.value,
             )
@@ -488,19 +489,46 @@ async def generate_from_resource(
             session.flush()
 
             for unit_index, unit_data in enumerate(chapter_data.units):
+                unit_node = KnowledgeNode(
+                    course_id=course_id,
+                    parent_id=chapter.id,
+                    order_index=unit_index,
+                    title=unit_data.title.strip() or "未命名知识点",
+                    summary=unit_data.summary.strip(),
+                    content_md=unit_data.content_md,
+                    difficulty=max(1, min(5, unit_data.difficulty)),
+                    source_resource_id=resource.id,
+                    review_status=ReviewStatus.DRAFT.value,
+                )
+                session.add(unit_node)
+                created_units.append((unit_data, unit_node))
+
+        # 节点都落库拿到 id 后，再把模型给的 key 解析成真实先修 id、按 locator 绑定来源资料。
+        session.flush()
+        id_by_key: dict[str, int] = {}
+        for unit_data, unit_node in created_units:
+            if unit_node.id is None:
+                continue
+            prerequisite_ids = [
+                id_by_key[key]
+                for key in unit_data.prerequisites
+                if key in id_by_key
+            ]
+            if prerequisite_ids:
+                unit_node.prerequisites = ",".join(
+                    str(item) for item in dict.fromkeys(prerequisite_ids)
+                )
+                session.add(unit_node)
+            locator = unit_data.locator.strip()
+            if locator and session.get(NodeResource, (unit_node.id, resource.id)) is None:
                 session.add(
-                    KnowledgeNode(
-                        course_id=course_id,
-                        parent_id=chapter.id,
-                        order_index=unit_index,
-                        title=unit_data.title.strip() or "未命名知识点",
-                        summary=unit_data.summary.strip(),
-                        content_md=unit_data.content_md,
-                        difficulty=2,
-                        source_resource_id=resource.id,
-                        review_status=ReviewStatus.DRAFT.value,
+                    NodeResource(
+                        node_id=unit_node.id,
+                        resource_id=resource.id,
+                        locator=locator,
                     )
                 )
+            id_by_key[unit_data.key] = unit_node.id
 
         course = get_owned_course(session, course_id, owner_id)
         course.generation_error = None
