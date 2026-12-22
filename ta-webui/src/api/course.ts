@@ -22,13 +22,50 @@ function draftsQuery(includeDrafts: boolean): string {
   return includeDrafts ? "?include_drafts=true" : "";
 }
 
-export async function listCourses(includeDrafts = false): Promise<CourseSummary[]> {
+export interface CourseListParams {
+  q?: string;
+  offset?: number;
+  limit?: number;
+  includeDrafts?: boolean;
+}
+
+export async function listCourses(params: CourseListParams = {}): Promise<CourseSummary[]> {
+  const keyword = params.q?.trim() ?? "";
+  const offset = params.offset ?? 0;
   if (demoMode) {
     const { listDemoCourses } = await import("@/demo/courses.ts");
-    return listDemoCourses();
+    let items = listDemoCourses();
+    if (!params.includeDrafts) {
+      items = items.filter((course) => course.status === "published");
+    }
+    if (keyword) {
+      const lower = keyword.toLowerCase();
+      items = items.filter(
+        (course) =>
+          course.title.toLowerCase().includes(lower) ||
+          course.description.toLowerCase().includes(lower),
+      );
+    }
+    return params.limit === undefined
+      ? items.slice(offset)
+      : items.slice(offset, offset + params.limit);
   }
 
-  return request<CourseSummary[]>(`/courses${draftsQuery(includeDrafts)}`);
+  const search = new URLSearchParams();
+  if (keyword) {
+    search.set("q", keyword);
+  }
+  if (offset > 0) {
+    search.set("offset", String(offset));
+  }
+  if (params.limit !== undefined) {
+    search.set("limit", String(params.limit));
+  }
+  if (params.includeDrafts) {
+    search.set("include_drafts", "true");
+  }
+  const query = search.toString();
+  return request<CourseSummary[]>(`/courses${query ? `?${query}` : ""}`);
 }
 
 export async function getCourse(

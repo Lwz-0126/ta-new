@@ -106,7 +106,7 @@ export const useCourseAdminStore = defineStore("courseAdmin", () => {
       const first = nodes[0] ?? null;
       selected.value = first;
       unit.value = null;
-      if (first !== null && isUnitNode(first)) {
+      if (first !== null) {
         await loadUnit(courseId, first.id);
       }
     } catch (cause) {
@@ -119,9 +119,7 @@ export const useCourseAdminStore = defineStore("courseAdmin", () => {
   async function selectNode(courseId: string, node: NodeSummary): Promise<void> {
     selected.value = node;
     unit.value = null;
-    if (isUnitNode(node)) {
-      await loadUnit(courseId, node.id);
-    }
+    await loadUnit(courseId, node.id);
   }
 
   async function toggleReview(courseId: string, node: NodeSummary): Promise<void> {
@@ -192,9 +190,9 @@ export const useCourseAdminStore = defineStore("courseAdmin", () => {
     if (selected.value !== null) {
       const fresh = findNode(outline.value, selected.value.id);
       selected.value = fresh;
-      if (fresh !== null && isUnitNode(fresh)) {
+      if (fresh !== null) {
         await loadUnit(courseId, fresh.id);
-      } else if (fresh === null) {
+      } else {
         unit.value = null;
       }
     }
@@ -229,7 +227,7 @@ export const useCourseAdminStore = defineStore("courseAdmin", () => {
       if (wasSelected) {
         selected.value = outline.value[0] ?? null;
         unit.value = null;
-        if (selected.value !== null && isUnitNode(selected.value)) {
+        if (selected.value !== null) {
           await loadUnit(courseId, selected.value.id);
         }
       } else {

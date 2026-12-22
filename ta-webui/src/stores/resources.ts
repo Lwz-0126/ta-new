@@ -6,6 +6,8 @@ import type { ResourceDetail, ResourceSummary } from "@/types/index.ts";
 import { errorMessage } from "@/utils/errors.ts";
 import { isLoading, type LoadStatus } from "@/utils/status.ts";
 
+const PAGE_SIZE = 20;
+
 export const useResourcesStore = defineStore("resources", () => {
   const items = ref<ResourceSummary[]>([]);
   const current = ref<ResourceDetail | null>(null);
@@ -13,6 +15,8 @@ export const useResourcesStore = defineStore("resources", () => {
   const status = ref<LoadStatus>("idle");
   const error = ref<string | null>(null);
   const loading = computed(() => isLoading(status.value));
+  const hasMore = ref(false);
+  const loadingMore = ref(false);
 
   const detailLoading = ref(false);
   let detailSeq = 0;
@@ -22,11 +26,40 @@ export const useResourcesStore = defineStore("resources", () => {
     error.value = null;
 
     try {
-      items.value = await listResources(query);
+      items.value = await listResources(query, 0, PAGE_SIZE);
+      hasMore.value = items.value.length === PAGE_SIZE;
       status.value = "ready";
     } catch (cause) {
       error.value = errorMessage(cause, "无法加载资源列表");
       status.value = "error";
+    }
+  }
+
+  async function loadMore(query = ""): Promise<void> {
+    if (!hasMore.value || loadingMore.value) {
+      return;
+    }
+    loadingMore.value = true;
+    try {
+      const page = await listResources(query, items.value.length, PAGE_SIZE);
+      items.value = [...items.value, ...page];
+      hasMore.value = page.length === PAGE_SIZE;
+    } catch (cause) {
+      error.value = errorMessage(cause, "无法加载更多资源");
+    } finally {
+      loadingMore.value = false;
+    }
+  }
+
+  /** 轮询解析状态时刷新当前已加载的页数，不把用户「加载更多」的页数打回第一页。 */
+  async function refreshLoaded(query = ""): Promise<void> {
+    const limit = Math.min(500, Math.max(items.value.length, PAGE_SIZE));
+    try {
+      const page = await listResources(query, 0, limit);
+      items.value = page;
+      hasMore.value = page.length === limit;
+    } catch (cause) {
+      error.value = errorMessage(cause, "无法刷新资源列表");
     }
   }
 
@@ -72,6 +105,8 @@ export const useResourcesStore = defineStore("resources", () => {
     items.value = [];
     status.value = "idle";
     error.value = null;
+    hasMore.value = false;
+    loadingMore.value = false;
   }
 
   return {
@@ -80,8 +115,12 @@ export const useResourcesStore = defineStore("resources", () => {
     status,
     error,
     loading,
+    hasMore,
+    loadingMore,
     detailLoading,
     loadAll,
+    loadMore,
+    refreshLoaded,
     upload,
     loadDetail,
     clearDetail,

@@ -128,6 +128,14 @@ const nodeContent = new Map<string, string>();
 const nodePrerequisites = new Map<string, string>();
 const nodeResources = new Map<string, ResourceRef[]>();
 const courseResources = new Map<string, ResourceRef[]>();
+const nodeOrder = new Map<string, number>();
+const nodeSource = new Map<string, string | null>();
+
+function orderedTree(nodes: CourseTreeNode[]): CourseTreeNode[] {
+  return [...nodes]
+    .sort((a, b) => (nodeOrder.get(a.id) ?? 0) - (nodeOrder.get(b.id) ?? 0))
+    .map((node) => ({ ...node, children: orderedTree(node.children) }));
+}
 
 function findNode(nodes: CourseTreeNode[], nodeId: string): CourseTreeNode | null {
   for (const node of nodes) {
@@ -189,12 +197,12 @@ function buildNodeDetail(courseId: string, nodeId: string): NodeDetail {
   return {
     id: node.id,
     parent_id: parentOf(detail.tree, nodeId),
-    order_index: 0,
+    order_index: nodeOrder.get(nodeId) ?? 0,
     title: node.title,
     summary: nodeSummary.get(nodeId) ?? "",
     difficulty: nodeDifficulty.get(nodeId) ?? 2,
     review_status: reviewState.get(nodeId) ?? "draft",
-    source_resource_id: null,
+    source_resource_id: nodeSource.get(nodeId) ?? null,
     children: [],
     content_md: nodeContent.get(nodeId) ?? "",
     prerequisites: nodePrerequisites.get(nodeId) ?? "",
@@ -206,12 +214,12 @@ function toSummary(courseId: string, node: CourseTreeNode): NodeSummary {
   return {
     id: node.id,
     parent_id: parentOf(detail.tree, node.id),
-    order_index: 0,
+    order_index: nodeOrder.get(node.id) ?? 0,
     title: node.title,
     summary: nodeSummary.get(node.id) ?? "",
     difficulty: nodeDifficulty.get(node.id) ?? 2,
     review_status: reviewState.get(node.id) ?? "draft",
-    source_resource_id: null,
+    source_resource_id: nodeSource.get(node.id) ?? null,
     children: node.children.map((child) => toSummary(courseId, child)),
   };
 }
@@ -222,7 +230,7 @@ export function listDemoCourses(): CourseSummary[] {
 
 export function getDemoCourseDetail(courseId: string): CourseDetail | null {
   const detail = localDetails[courseId];
-  return detail ? { ...detail, tree: cloneTree(detail.tree) } : null;
+  return detail ? { ...detail, tree: orderedTree(cloneTree(detail.tree)) } : null;
 }
 
 export function createDemoCourse(payload: CourseCreate): CoursePublic {
@@ -237,7 +245,7 @@ export function createDemoCourse(payload: CourseCreate): CoursePublic {
 }
 
 export function demoOutline(courseId: string): NodeSummary[] {
-  return detailOf(courseId).tree.map((node) => toSummary(courseId, node));
+  return orderedTree(detailOf(courseId).tree).map((node) => toSummary(courseId, node));
 }
 
 export function reviewDemoNode(courseId: string, nodeId: string, status: ReviewStatus): NodeDetail {
@@ -274,6 +282,8 @@ export function createDemoNode(courseId: string, payload: NodeCreate): NodeDetai
   if (payload.prerequisites) {
     nodePrerequisites.set(id, payload.prerequisites);
   }
+  nodeOrder.set(id, payload.order_index ?? 0);
+  nodeSource.set(id, payload.source_resource_id ?? null);
 
   const summaryCourse = localCourses.find((course) => course.id === courseId);
   if (summaryCourse && parentId !== null) {
@@ -386,6 +396,8 @@ export function deleteDemoNode(courseId: string, nodeId: string): DeleteResult {
     nodeDifficulty.delete(id);
     nodeContent.delete(id);
     nodeResources.delete(id);
+    nodeOrder.delete(id);
+    nodeSource.delete(id);
   }
 
   const summary = localCourses.find((course) => course.id === courseId);
@@ -415,6 +427,12 @@ export function updateDemoNode(courseId: string, nodeId: string, data: NodeUpdat
   }
   if (data.prerequisites !== undefined) {
     nodePrerequisites.set(nodeId, data.prerequisites);
+  }
+  if (data.order_index !== undefined) {
+    nodeOrder.set(nodeId, data.order_index);
+  }
+  if (data.source_resource_id !== undefined) {
+    nodeSource.set(nodeId, data.source_resource_id || null);
   }
   return buildNodeDetail(courseId, nodeId);
 }

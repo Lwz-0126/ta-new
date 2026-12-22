@@ -10,14 +10,38 @@ import type {
 } from "@/types/index.ts";
 import { request, requestBlob, requestForm } from "./client.ts";
 
-export async function listResources(query = ""): Promise<ResourceSummary[]> {
+export async function listResources(
+  query = "",
+  offset = 0,
+  limit?: number,
+): Promise<ResourceSummary[]> {
+  const keyword = query.trim();
   if (demoMode) {
     const { listDemoResources } = await import("@/demo/resources.ts");
-    return listDemoResources();
+    let items = listDemoResources();
+    if (keyword) {
+      const lower = keyword.toLowerCase();
+      items = items.filter(
+        (item) =>
+          item.title.toLowerCase().includes(lower) ||
+          (item.filename ?? "").toLowerCase().includes(lower),
+      );
+    }
+    return limit === undefined ? items.slice(offset) : items.slice(offset, offset + limit);
   }
 
-  const q = query.trim();
-  return request<ResourceSummary[]>(`/resources${q ? `?q=${encodeURIComponent(q)}` : ""}`);
+  const search = new URLSearchParams();
+  if (keyword) {
+    search.set("q", keyword);
+  }
+  if (offset > 0) {
+    search.set("offset", String(offset));
+  }
+  if (limit !== undefined) {
+    search.set("limit", String(limit));
+  }
+  const queryString = search.toString();
+  return request<ResourceSummary[]>(`/resources${queryString ? `?${queryString}` : ""}`);
 }
 
 export async function getResource(resourceId: string): Promise<ResourceDetail> {

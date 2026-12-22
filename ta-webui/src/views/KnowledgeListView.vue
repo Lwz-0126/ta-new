@@ -13,7 +13,7 @@ const router = useRouter();
 const courses = useCoursesStore();
 
 onMounted(() => {
-  void courses.loadCourses();
+  void courses.searchCatalog();
 });
 </script>
 
@@ -35,11 +35,27 @@ onMounted(() => {
       </template>
     </PageHeader>
 
-    <ErrorBanner v-if="courses.error">{{ courses.error }}</ErrorBanner>
+    <ErrorBanner v-if="courses.catalogError">{{ courses.catalogError }}</ErrorBanner>
 
-    <div v-if="courses.courses.length" class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+    <div class="flex flex-wrap items-center gap-2">
+      <input
+        v-model="courses.catalogQuery"
+        placeholder="搜索课程标题 / 简介…"
+        class="h-9 min-w-[240px] rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-600 outline-none focus:border-slate-400"
+        @keyup.enter="courses.searchCatalog()"
+      />
       <button
-        v-for="course in courses.courses"
+        type="button"
+        class="h-9 rounded-md border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 transition hover:border-slate-300"
+        @click="courses.searchCatalog()"
+      >
+        搜索
+      </button>
+    </div>
+
+    <div v-if="courses.catalog.length" class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+      <button
+        v-for="course in courses.catalog"
         :key="course.id"
         type="button"
         class="flex h-full flex-col rounded-2xl border border-slate-200 bg-white p-5 text-left shadow-[0_1px_3px_rgba(0,0,0,0.02)] transition hover:border-slate-300 hover:shadow-[0_8px_30px_rgba(15,23,42,0.06)]"
@@ -71,11 +87,22 @@ onMounted(() => {
     </div>
 
     <div
-      v-else-if="!courses.loading"
+      v-else-if="!courses.catalogLoading"
       class="rounded-2xl border border-dashed border-slate-200 bg-white px-6 py-12 text-center"
     >
       <AppIcon name="folder_open" class="mx-auto text-3xl text-slate-300" />
       <p class="mt-2 text-sm text-slate-500">还没有可访问的课程。</p>
+    </div>
+
+    <div v-if="courses.catalog.length && courses.catalogHasMore" class="text-center">
+      <button
+        type="button"
+        class="rounded-md border border-slate-200 bg-white px-4 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900 disabled:opacity-50"
+        :disabled="courses.catalogLoadingMore"
+        @click="courses.loadMoreCatalog()"
+      >
+        {{ courses.catalogLoadingMore ? "加载中…" : "加载更多" }}
+      </button>
     </div>
   </div>
 </template>

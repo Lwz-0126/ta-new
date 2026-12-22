@@ -16,6 +16,10 @@ const router = useRouter();
 const courses = ref<CourseSummary[]>([]);
 const loading = ref(false);
 const error = ref<string | null>(null);
+const query = ref("");
+const hasMore = ref(false);
+const loadingMore = ref(false);
+const PAGE_SIZE = 12;
 
 const createOpen = ref(false);
 const submitting = ref(false);
@@ -34,14 +38,14 @@ function stopPolling(): void {
   }
 }
 
-/** 有课程正在后台生成时，每 3 秒刷新一次列表直到生成结束。 */
+/** 有课程正在后台生成时，每 3 秒刷新一次当前已加载的课程直到生成结束。 */
 function schedulePolling(): void {
   stopPolling();
   if (!courses.value.some((course) => course.generation_status === "running")) {
     return;
   }
   pollTimer = window.setTimeout(() => {
-    void load();
+    void refreshLoaded();
   }, 3000);
 }
 
@@ -63,7 +67,7 @@ async function submitEdit(): Promise<void> {
   try {
     await updateCourse(editId.value, { title, description: editForm.description });
     editOpen.value = false;
-    await load();
+    await refreshLoaded();
   } catch (cause) {
     error.value = errorMessage(cause);
   } finally {
@@ -81,8 +85,8 @@ async function removeCourse(courseId: string): Promise<void> {
   error.value = null;
   try {
     await deleteCourse(courseId);
-    courses.value = courses.value.filter((course) => course.id !== courseId);
     deleting.value = null;
+    await refreshLoaded();
   } catch (cause) {
     error.value = errorMessage(cause);
   } finally {
@@ -95,12 +99,57 @@ async function load(): Promise<void> {
   error.value = null;
 
   try {
-    courses.value = await listCourses(true);
+    const page = await listCourses({
+      q: query.value,
+      offset: 0,
+      limit: PAGE_SIZE,
+      includeDrafts: true,
+    });
+    courses.value = page;
+    hasMore.value = page.length === PAGE_SIZE;
     schedulePolling();
   } catch (cause) {
     error.value = errorMessage(cause);
   } finally {
     loading.value = false;
+  }
+}
+
+async function loadMore(): Promise<void> {
+  if (!hasMore.value || loadingMore.value) {
+    return;
+  }
+  loadingMore.value = true;
+  try {
+    const page = await listCourses({
+      q: query.value,
+      offset: courses.value.length,
+      limit: PAGE_SIZE,
+      includeDrafts: true,
+    });
+    courses.value = [...courses.value, ...page];
+    hasMore.value = page.length === PAGE_SIZE;
+  } catch (cause) {
+    error.value = errorMessage(cause);
+  } finally {
+    loadingMore.value = false;
+  }
+}
+
+async function refreshLoaded(): Promise<void> {
+  const limit = Math.min(500, Math.max(courses.value.length, PAGE_SIZE));
+  try {
+    const page = await listCourses({
+      q: query.value,
+      offset: 0,
+      limit,
+      includeDrafts: true,
+    });
+    courses.value = page;
+    hasMore.value = page.length === limit;
+    schedulePolling();
+  } catch (cause) {
+    error.value = errorMessage(cause);
   }
 }
 
@@ -166,6 +215,22 @@ onUnmounted(() => {
     </PageHeader>
 
     <ErrorBanner v-if="error">{{ error }}</ErrorBanner>
+
+    <div class="flex flex-wrap items-center gap-2">
+      <input
+        v-model="query"
+        placeholder="搜索课程标题 / 简介…"
+        class="h-9 min-w-[240px] rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-600 outline-none focus:border-slate-400"
+        @keyup.enter="load"
+      />
+      <button
+        type="button"
+        class="h-9 rounded-md border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 transition hover:border-slate-300"
+        @click="load"
+      >
+        搜索
+      </button>
+    </div>
 
     <div v-if="courses.length" class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
       <div
@@ -238,6 +303,17 @@ onUnmounted(() => {
       class="rounded-2xl border border-dashed border-slate-200 bg-white px-6 py-12 text-center"
     >
       <p class="text-sm text-slate-500">还没有课程，点右上角「新建课程」开始。</p>
+    </div>
+
+    <div v-if="courses.length && hasMore" class="text-center">
+      <button
+        type="button"
+        class="rounded-md border border-slate-200 bg-white px-4 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900 disabled:opacity-50"
+        :disabled="loadingMore"
+        @click="loadMore"
+      >
+        {{ loadingMore ? "加载中…" : "加载更多" }}
+      </button>
     </div>
 
     <AppModal :open="editOpen" title="编辑课程信息" @close="editOpen = false">

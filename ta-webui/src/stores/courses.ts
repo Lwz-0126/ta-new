@@ -10,6 +10,8 @@ function flattenUnits(tree: CourseTreeNode[]): CourseTreeNode[] {
   return tree.flatMap((node) => (node.kind === "unit" ? [node] : flattenUnits(node.children)));
 }
 
+const PAGE_SIZE = 12;
+
 export const useCoursesStore = defineStore("courses", () => {
   const courses = ref<CourseSummary[]>([]);
   const currentCourse = ref<CourseDetail | null>(null);
@@ -17,6 +19,16 @@ export const useCoursesStore = defineStore("courses", () => {
   const status = ref<LoadStatus>("idle");
   const error = ref<string | null>(null);
   const loading = computed(() => isLoading(status.value));
+
+  // 知识库列表专用：支持搜索 + 分页，与聊天用的课程下拉（courses）互不影响。
+  const catalog = ref<CourseSummary[]>([]);
+  const catalogQuery = ref("");
+  const catalogStatus = ref<LoadStatus>("idle");
+  const catalogError = ref<string | null>(null);
+  const catalogHasMore = ref(false);
+  const catalogLoadingMore = ref(false);
+  let catalogSeq = 0;
+  const catalogLoading = computed(() => isLoading(catalogStatus.value));
 
   const units = computed(() => (currentCourse.value ? flattenUnits(currentCourse.value.tree) : []));
   const currentUnitId = computed(() => currentUnit.value?.id ?? null);
@@ -102,10 +114,62 @@ export const useCoursesStore = defineStore("courses", () => {
     }
   }
 
+  async function searchCatalog(reset = true): Promise<void> {
+    const seq = ++catalogSeq;
+    if (reset) {
+      catalogStatus.value = "loading";
+      catalogError.value = null;
+      catalog.value = [];
+    } else {
+      catalogLoadingMore.value = true;
+    }
+
+    try {
+      const offset = reset ? 0 : catalog.value.length;
+      const page = await listCourses({
+        q: catalogQuery.value,
+        offset,
+        limit: PAGE_SIZE,
+      });
+      if (seq !== catalogSeq) {
+        return;
+      }
+      catalog.value = reset ? page : [...catalog.value, ...page];
+      catalogHasMore.value = page.length === PAGE_SIZE;
+      catalogStatus.value = "ready";
+    } catch (cause) {
+      if (seq !== catalogSeq) {
+        return;
+      }
+      catalogError.value = errorMessage(cause);
+      if (reset) {
+        catalogStatus.value = "error";
+      }
+    } finally {
+      if (seq === catalogSeq) {
+        catalogLoadingMore.value = false;
+      }
+    }
+  }
+
+  async function loadMoreCatalog(): Promise<void> {
+    if (!catalogHasMore.value || catalogLoadingMore.value) {
+      return;
+    }
+    await searchCatalog(false);
+  }
+
   function clear(): void {
     courseSeq++;
     unitSeq++;
+    catalogSeq++;
     courses.value = [];
+    catalog.value = [];
+    catalogQuery.value = "";
+    catalogStatus.value = "idle";
+    catalogError.value = null;
+    catalogHasMore.value = false;
+    catalogLoadingMore.value = false;
     currentCourse.value = null;
     currentUnit.value = null;
     status.value = "idle";
@@ -121,6 +185,15 @@ export const useCoursesStore = defineStore("courses", () => {
     status,
     loading,
     error,
+    catalog,
+    catalogQuery,
+    catalogStatus,
+    catalogError,
+    catalogHasMore,
+    catalogLoadingMore,
+    catalogLoading,
+    searchCatalog,
+    loadMoreCatalog,
     loadCourses,
     loadCourse,
     selectUnit,

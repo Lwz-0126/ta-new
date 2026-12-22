@@ -108,13 +108,17 @@ function schedulePolling(): void {
     return;
   }
   pollTimer = window.setTimeout(async () => {
-    await resources.loadAll(query.value);
+    await resources.refreshLoaded(query.value);
     schedulePolling();
   }, 2000);
 }
 
 function search(): void {
   load();
+}
+
+function loadMore(): void {
+  void resources.loadMore(query.value).then(schedulePolling);
 }
 
 async function openContent(): Promise<void> {
@@ -433,7 +437,9 @@ onUnmounted(() => {
         <option value="imported">已导入（视频等）</option>
         <option value="failed">解析失败</option>
       </select>
-      <span class="ml-auto text-[11px] text-slate-400">共 {{ filtered.length }} 份材料</span>
+      <span class="ml-auto text-[11px] text-slate-400">
+        已加载 {{ resources.items.length }} 份材料{{ resources.hasMore ? "（还有更多）" : "" }}
+      </span>
     </div>
 
     <div class="overflow-hidden rounded-2xl border border-slate-200 bg-white">
@@ -478,6 +484,17 @@ onUnmounted(() => {
           <span class="text-right text-[11px] text-slate-400">详情</span>
         </button>
       </div>
+    </div>
+
+    <div v-if="resources.items.length && resources.hasMore" class="text-center">
+      <button
+        type="button"
+        class="rounded-md border border-slate-200 bg-white px-4 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900 disabled:opacity-50"
+        :disabled="resources.loadingMore"
+        @click="loadMore"
+      >
+        {{ resources.loadingMore ? "加载中…" : "加载更多" }}
+      </button>
     </div>
 
     <AppModal :open="uploadOpen" title="上传材料" @close="uploadOpen = false">

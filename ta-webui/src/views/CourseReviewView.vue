@@ -37,10 +37,44 @@ const flat = computed<FlatNode[]>(() => {
 const addOpen = ref(false);
 const adding = ref(false);
 const notice = ref<string | null>(null);
-const form = reactive({ parentId: "", title: "", summary: "", content: "", difficulty: 2 });
+const form = reactive<{
+  parentId: string;
+  title: string;
+  summary: string;
+  content: string;
+  difficulty: number;
+  orderIndex: number;
+  prerequisites: string[];
+  sourceResourceId: string;
+}>({
+  parentId: "",
+  title: "",
+  summary: "",
+  content: "",
+  difficulty: 2,
+  orderIndex: 0,
+  prerequisites: [],
+  sourceResourceId: "",
+});
 
 const editOpen = ref(false);
-const editForm = reactive({ title: "", summary: "", content: "", difficulty: 2 });
+const editForm = reactive<{
+  title: string;
+  summary: string;
+  content: string;
+  difficulty: number;
+  orderIndex: number;
+  prerequisites: string[];
+  sourceResourceId: string;
+}>({
+  title: "",
+  summary: "",
+  content: "",
+  difficulty: 2,
+  orderIndex: 0,
+  prerequisites: [],
+  sourceResourceId: "",
+});
 
 const generateOpen = ref(false);
 const generateResourceId = ref("");
@@ -58,6 +92,23 @@ const courseEditForm = reactive({ title: "", description: "" });
 
 const selectedIsUnit = computed(() => (admin.selected ? isUnitNode(admin.selected) : false));
 const hasNodes = computed(() => admin.outline.length > 0);
+
+/** 编辑节点时，先修候选项排除自己与自己的后代，避免形成环。 */
+const prerequisiteCandidates = computed<FlatNode[]>(() => {
+  const selected = admin.selected;
+  if (!selected) {
+    return flat.value;
+  }
+  const hidden = new Set<string>([selected.id]);
+  const walk = (nodes: NodeSummary[]): void => {
+    for (const node of nodes) {
+      hidden.add(node.id);
+      walk(node.children);
+    }
+  };
+  walk(selected.children);
+  return flat.value.filter(({ node }) => !hidden.has(node.id));
+});
 
 let pollTimer: number | null = null;
 
@@ -110,6 +161,9 @@ function openEdit(): void {
   editForm.summary = node.summary;
   editForm.content = admin.unit?.content_md ?? "";
   editForm.difficulty = node.difficulty;
+  editForm.orderIndex = node.order_index;
+  editForm.prerequisites = [...(admin.unit?.prerequisites ?? [])];
+  editForm.sourceResourceId = node.source_resource_id ?? "";
   editOpen.value = true;
 }
 
@@ -124,6 +178,10 @@ async function submitEdit(): Promise<void> {
     title: editForm.title.trim(),
     summary: editForm.summary,
     difficulty: editForm.difficulty,
+    order_index: editForm.orderIndex,
+    prerequisites: editForm.prerequisites.join(","),
+    // 传空串表示清空来源资料；不传字段则保持原值。
+    source_resource_id: editForm.sourceResourceId,
   };
   if (selectedIsUnit.value) {
     payload.content_md = editForm.content;
@@ -220,6 +278,9 @@ async function submitAdd(): Promise<void> {
     summary: form.summary.trim(),
     content_md: form.content,
     difficulty: form.difficulty,
+    order_index: form.orderIndex,
+    prerequisites: form.prerequisites.join(","),
+    source_resource_id: form.sourceResourceId || null,
   };
 
   adding.value = true;
@@ -232,6 +293,9 @@ async function submitAdd(): Promise<void> {
       form.summary = "";
       form.content = "";
       form.difficulty = 2;
+      form.orderIndex = 0;
+      form.prerequisites = [];
+      form.sourceResourceId = "";
       notice.value = "节点已创建。";
     }
   } finally {
@@ -630,7 +694,7 @@ function exportMarkdown(): void {
           />
         </label>
 
-        <div class="flex items-center gap-3">
+        <div class="flex flex-wrap items-center gap-3">
           <label class="flex items-center gap-2 text-xs text-slate-600">
             难度
             <input
@@ -641,8 +705,51 @@ function exportMarkdown(): void {
               class="h-9 w-16 rounded-lg border border-slate-200 bg-slate-50 px-2 text-sm outline-none focus:border-slate-400 focus:bg-white"
             />
           </label>
-          <span class="text-[11px] text-slate-400">1–5，默认 2</span>
+          <label class="flex items-center gap-2 text-xs text-slate-600">
+            同层排序
+            <input
+              v-model.number="form.orderIndex"
+              type="number"
+              class="h-9 w-20 rounded-lg border border-slate-200 bg-slate-50 px-2 text-sm outline-none focus:border-slate-400 focus:bg-white"
+            />
+          </label>
+          <span class="text-[11px] text-slate-400">数字越小越靠前；1–5 是难度，默认 2</span>
         </div>
+
+        <label class="block">
+          <span class="mb-1.5 block text-xs font-medium text-slate-600">主要来源资料（可选）</span>
+          <select
+            v-model="form.sourceResourceId"
+            class="h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm outline-none focus:border-slate-400 focus:bg-white"
+          >
+            <option value="">不指定</option>
+            <option v-for="resource in admin.resources" :key="resource.id" :value="resource.id">
+              {{ resource.title }}
+            </option>
+          </select>
+        </label>
+
+        <fieldset class="block">
+          <legend class="mb-1.5 text-xs font-medium text-slate-600">先修知识点（可多选）</legend>
+          <div class="max-h-36 space-y-1 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-2">
+            <label
+              v-for="row in flat"
+              :key="row.node.id"
+              class="flex items-center gap-2 text-[11px] text-slate-600"
+            >
+              <input
+                v-model="form.prerequisites"
+                type="checkbox"
+                :value="row.node.id"
+                class="h-3.5 w-3.5 rounded border-slate-300"
+              />
+              <span :style="{ paddingLeft: `${row.depth * 10}px` }">{{ row.node.title }}</span>
+            </label>
+            <p v-if="!flat.length" class="text-[11px] text-slate-400">
+              还没有可选的节点，先创建其他节点。
+            </p>
+          </div>
+        </fieldset>
 
         <label class="block">
           <span class="mb-1.5 block text-xs font-medium text-slate-600">正文 Markdown（可选）</span>
@@ -683,7 +790,7 @@ function exportMarkdown(): void {
           />
         </label>
 
-        <div class="flex items-center gap-3">
+        <div class="flex flex-wrap items-center gap-3">
           <label class="flex items-center gap-2 text-xs text-slate-600">
             难度
             <input
@@ -694,7 +801,51 @@ function exportMarkdown(): void {
               class="h-9 w-16 rounded-lg border border-slate-200 bg-slate-50 px-2 text-sm outline-none focus:border-slate-400 focus:bg-white"
             />
           </label>
+          <label class="flex items-center gap-2 text-xs text-slate-600">
+            同层排序
+            <input
+              v-model.number="editForm.orderIndex"
+              type="number"
+              class="h-9 w-20 rounded-lg border border-slate-200 bg-slate-50 px-2 text-sm outline-none focus:border-slate-400 focus:bg-white"
+            />
+          </label>
+          <span class="text-[11px] text-slate-400">数字越小越靠前</span>
         </div>
+
+        <label class="block">
+          <span class="mb-1.5 block text-xs font-medium text-slate-600">主要来源资料（可选）</span>
+          <select
+            v-model="editForm.sourceResourceId"
+            class="h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm outline-none focus:border-slate-400 focus:bg-white"
+          >
+            <option value="">不指定</option>
+            <option v-for="resource in admin.resources" :key="resource.id" :value="resource.id">
+              {{ resource.title }}
+            </option>
+          </select>
+        </label>
+
+        <fieldset class="block">
+          <legend class="mb-1.5 text-xs font-medium text-slate-600">先修知识点（可多选）</legend>
+          <div class="max-h-36 space-y-1 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-2">
+            <label
+              v-for="row in prerequisiteCandidates"
+              :key="row.node.id"
+              class="flex items-center gap-2 text-[11px] text-slate-600"
+            >
+              <input
+                v-model="editForm.prerequisites"
+                type="checkbox"
+                :value="row.node.id"
+                class="h-3.5 w-3.5 rounded border-slate-300"
+              />
+              <span :style="{ paddingLeft: `${row.depth * 10}px` }">{{ row.node.title }}</span>
+            </label>
+            <p v-if="!prerequisiteCandidates.length" class="text-[11px] text-slate-400">
+              没有可选作先修的节点（自己与下级节点已排除）。
+            </p>
+          </div>
+        </fieldset>
 
         <label v-if="selectedIsUnit" class="block">
           <span class="mb-1.5 block text-xs font-medium text-slate-600">正文 Markdown</span>
