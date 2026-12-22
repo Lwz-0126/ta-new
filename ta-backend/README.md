@@ -100,30 +100,37 @@ scripts/                 开发期工具脚本，应用运行时不导入
 | GET | `/agent/tools` | 已注册工具清单 |
 | GET | `/agent/prompts` | 提示词版本清单 |
 | GET | `/resources` | 资料列表（当前用户，支持 `q` / `offset` / `limit`） |
-| POST | `/resources` | 上传资料（multipart：`file` + 可选 `title`）；解析在后台进行，先返回 `parsing`；传 `generate_kb=true` 时解析完自动建课并生成知识树草稿 |
+| POST | `/resources` | 上传资料（multipart：`file` + 可选 `title`）；解析在后台进行，先返回 `parsing`；传 `generate_kb=true` 时解析完自动建课并生成知识树草稿；同内容重复上传返回 `DUPLICATE_RESOURCE` |
 | GET | `/resources/{id}` | 资料详情：解析片段（页码 / 时间轴） |
+| PUT | `/resources/{id}/file` | 替换文件：保留资料 id / 引用，清空旧解析结果并重新解析 |
+| GET | `/resources/{id}/file` | 读取原始文件（需登录态；前端用来预览 / 下载原件） |
+| PATCH | `/resources/{id}/fragments/{fid}` | 人工修正片段（定位 / 文字 / 体裁） |
 | GET | `/resources/{id}/content` | 解析出的完整 Markdown（给 Agent） |
 | DELETE | `/resources/{id}` | 删除资料（仍被引用时返回 `RESOURCE_IN_USE`） |
 | POST | `/resources/{id}/reparse` | 重新解析（失败重试 / 解析器升级后重跑） |
-| GET | `/courses` | 课程列表（含单元数与进度） |
-| POST | `/courses` | 建课 |
+| GET | `/courses` | 课程列表；**默认只返回已发布课程**，管理端传 `include_drafts=true` 查看草稿 |
+| POST | `/courses` | 建课（无论传什么 `status` 一律草稿，必须审阅后发布） |
+| PATCH | `/courses/{id}` | 修改课程标题 / 简介（已发布课程需先撤回发布） |
 | POST | `/courses/from-resource/{rid}` | 一键生成知识库：新建草稿课程并按资料生成知识树（失败不留空课程） |
-| GET | `/courses/{id}` | 课程详情：整棵知识树（章 -> 单元） |
-| GET | `/courses/{id}/units/{unit_id}` | 单元详情：正文 + 先修 / 后继 + 引用资料 |
-| POST | `/courses/{id}/nodes` | 新增章或知识点 |
-| PATCH | `/courses/{id}/nodes/{node_id}` | 编辑节点（标题/摘要/正文/难度/先修） |
+| GET | `/courses/{id}` | 课程详情：整棵知识树（章 -> 单元）；默认仅已发布课程的已确认节点，管理端传 `include_drafts=true` |
+| GET | `/courses/{id}/units/{unit_id}` | 单元详情：正文 + 先修 / 后继 + 引用资料（同样支持 `include_drafts`） |
+| POST | `/courses/{id}/nodes` | 新增章或知识点（已发布课程需先撤回发布） |
+| PATCH | `/courses/{id}/nodes/{node_id}` | 编辑节点；修改已确认节点会自动退回待确认 |
 | PATCH | `/courses/{id}/nodes/{node_id}/review` | 审阅：draft / approved |
 | POST | `/courses/{id}/generate` | 用一份已解析资料让模型生成知识树草稿（全部 draft） |
-| POST | `/courses/{id}/publish` | 发布课程：所有节点确认后才允许 |
+| POST | `/courses/{id}/publish` | 发布课程：所有节点确认后才允许（空课程不能发布） |
+| POST | `/courses/{id}/unpublish` | 撤回发布：回到草稿，可以继续修改 |
 | POST | `/courses/{id}/resources/{rid}` | 课程绑定资料 |
-| GET | `/courses/{id}/resources` | 课程级绑定的资料列表 |
+| GET | `/courses/{id}/resources` | 课程级绑定的资料列表（支持 `include_drafts`） |
 | DELETE | `/courses/{id}/resources/{rid}` | 解除课程级绑定 |
 | POST | `/courses/{id}/nodes/{nid}/resources/{rid}?locator=` | 知识点引用资料并记录定位 |
 | DELETE | `/courses/{id}/nodes/{nid}/resources/{rid}` | 解除知识点引用 |
 | DELETE | `/courses/{id}/nodes/{nid}` | 删除节点及其子树（清理引用与别人的先修） |
 | DELETE | `/courses/{id}` | 删除整门课（节点 + 引用 + 课程绑定） |
-| GET | `/courses/{id}/outline` | L1/L2 大纲树（不含正文，给 Agent 省 Token） |
-| GET | `/courses/{id}/knowledge.md` | 渐进式披露的审阅视图（总览 + `<details>` 折叠正文） |
+| GET | `/courses/{id}/outline` | L1/L2 大纲树（不含正文）；默认只给已确认节点，管理端传 `include_drafts=true` |
+| GET | `/courses/{id}/knowledge.md` | 渐进式披露的审阅视图（总览 + `<details>` 折叠正文）；支持 `include_drafts` |
+
+> **审核闸门**：课程建好后一律是 `draft`；发布后所有修改（节点、审阅、绑定、改课程信息）都会返回 `COURSE_PUBLISHED`，必须先 `POST /courses/{id}/unpublish`。默认读接口只返回已发布课程 + 已确认节点（学生 / Agent 视角），管理端 / 审阅端显式带 `include_drafts=true`。服务启动时会把上次中断的 `parsing` / 「生成中」任务标记为失败并写明原因，前端可重试。
 
 成功响应一律返回 200；业务错误由全局处理器统一转为 `{code, detail}`，HTTP 层不编写 `try/except`。
 

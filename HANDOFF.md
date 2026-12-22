@@ -61,16 +61,21 @@ cd D:\projects\ta-new\ta-backend
 
 ## 六、已知边界（2026-12 更新）
 
-已解决：外键（SQLite 连接开启 `PRAGMA foreign_keys=ON`，删除在 service 里显式级联）、
-解析改异步（上传返回 `parsing`，后台任务 + 前端轮询）、节点编辑/删除/解绑/删课程/发布/LLM 生成草稿、
-片段表（`ResourceFragment`）、列表分页与关键词过滤；PDF 改用 layout 模式、按页去重、新增 `POST /resources/{id}/reparse`；
-上传勾选自动生成知识库（`generate_kb=true`）与 `POST /courses/from-resource/{rid}` 一键生成。
+已解决：外键、异步解析与重启恢复、节点编辑/删除/解绑/删课程/发布/LLM 生成草稿、
+片段表、列表分页与关键词过滤；PDF layout 模式 / 按页去重 / 重新解析；
+上传勾选自动生成与一键生成；**审核闸门**（未发布/未确认内容默认不可见，Agent 也只读已发布+已确认；
+发布后改内容需先撤回发布，改过的节点自动退回待确认；建课强制草稿）；课程标题/简介可编辑；
+资料重复上传拦截、替换文件、打开原件并跳页、片段人工修正、详情片段分页；
+PPTX 图表/SmartArt/讲稿备注/页眉页脚过滤，PDF 重复页眉页脚与页码清理；启动时把中断的
+「解析中 / 生成中」任务标成失败并写明原因。
+新接口：`PATCH /courses/{id}`、`POST /courses/{id}/unpublish`、`PUT/GET /resources/{id}/file`、
+`PATCH /resources/{id}/fragments/{fid}`。
 
 仍待处理：
 
-1. **角色**：登录统一返回 `role=admin`，没有真正的角色表。
-2. **PPTX / PDF 抽取仍粗**：PPTX 已按位置排序、去页码、支持表格与组合形状，但页眉/页脚文字、图表/SmartArt 还会进正文；
-   PDF 已用 layout 模式保留行列并去重，但数组图示仍会抽成空格分隔的数字，建议上传原始 PPTX。
+1. **角色**：登录统一返回 `role=admin`，没有真正的角色表；`verified` 中间状态仍未使用。
+2. **仍抽不到的**：PDF 里的图表 / SmartArt 是图片，纯文本抽取拿不到（需要 OCR/视觉模型）；
+   扫描件同样；`.docx` 未支持；视频仍只有「已导入」。
 3. **生成草稿**：需要可用的模型配置；课程已有节点时拒绝生成；只取正文前 12000 字。
    本机已接入 DeepSeek（`.env` 不入库）：生成默认 `deepseek-flash`（约十几秒），`deepseek-v4-pro` 更慢但更强。
 4. 前端 `stores.test.ts` 里 7 个 chat 相关用例是旧债（与 course/resource 无关，合并前已失败）。
