@@ -254,22 +254,41 @@ def test_update_node(client, auth):
     headers = auth()
     course_id = create_course(client, headers)
     node = create_node(client, headers, course_id, title="旧标题", content_md="旧正文", difficulty=2)
+    other = create_node(client, headers, course_id, title="先修节点")
+    resource = client.post(
+        "/resources",
+        headers=headers,
+        files={"file": ("source.md", "## 第 1 页\n\n来源".encode("utf-8"), "text/markdown")},
+        data={"title": "来源资料"},
+    ).json()
 
     response = client.patch(
         f"/courses/{course_id}/nodes/{node['id']}",
         headers=headers,
-        json={"title": "新标题", "content_md": "新的正文", "difficulty": 4},
+        json={
+            "title": "新标题",
+            "content_md": "新的正文",
+            "difficulty": 4,
+            "order_index": 5,
+            "prerequisites": other["id"],
+            "source_resource_id": resource["id"],
+        },
     )
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["title"] == "新标题"
     assert body["content_md"] == "新的正文"
     assert body["difficulty"] == 4
+    assert body["order_index"] == 5
+    assert body["prerequisites"] == other["id"]
+    assert body["source_resource_id"] == resource["id"]
 
     unit = client.get(
         f"/courses/{course_id}/units/{node['id']}", headers=headers, params=ADMIN
     ).json()
     assert unit["title"] == "新标题"
+    assert unit["prerequisites"] == [other["id"]]
+    assert any(ref["resource_id"] == resource["id"] for ref in unit["resources"])
 
 
 def test_publish_requires_all_approved(client, auth):
@@ -654,6 +673,32 @@ def test_course_title_and_description_can_be_edited(client, auth):
     )
     assert denied.status_code == 400
     assert denied.json()["code"] == "COURSE_NOT_FOUND"
+
+
+def test_course_search_and_pagination(client, auth):
+    headers = auth()
+    create_course(client, headers, title="Alpha 课程")
+    create_course(client, headers, title="Beta 课程")
+    create_course(client, headers, title="Alpha 进阶")
+
+    page1 = client.get(
+        "/courses",
+        headers=headers,
+        params={"include_drafts": "true", "q": "Alpha", "limit": 1},
+    ).json()
+    page2 = client.get(
+        "/courses",
+        headers=headers,
+        params={"include_drafts": "true", "q": "Alpha", "limit": 1, "offset": 1},
+    ).json()
+    assert len(page1) == 1
+    assert len(page2) == 1
+    assert page1[0]["id"] != page2[0]["id"]
+    assert {page1[0]["title"], page2[0]["title"]} == {"Alpha 课程", "Alpha 进阶"}
+
+    # 搜索只匹配标题/简介；默认（学生视角）仍然看不到草稿
+    assert client.get("/courses", headers=headers, params={"q": "Alpha"}).json() == []
+    assert client.get("/courses", headers=headers, params={"q": "Beta", "include_drafts": "true"}).json()[0]["title"] == "Beta 课程"
 
 
 def test_recover_stale_generations_marks_failed():

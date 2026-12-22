@@ -447,6 +447,35 @@ def test_markdown_with_utf8_bom_keeps_heading(client, auth):
     assert detail["fragments"][0]["text"] == "BOM content"
 
 
+def test_resource_search_and_pagination(client, auth):
+    headers = auth()
+    titles = ["Alpha 讲义", "Beta 讲义", "Alpha 习题"]
+    for index, title in enumerate(titles):
+        upload(
+            client,
+            headers,
+            f"search-{index}.md",
+            f"## 第 1 页\n\n内容 {index}".encode("utf-8"),
+            title,
+        )
+
+    page1 = client.get(
+        "/resources", headers=headers, params={"q": "Alpha", "limit": 1}
+    ).json()
+    page2 = client.get(
+        "/resources", headers=headers, params={"q": "Alpha", "limit": 1, "offset": 1}
+    ).json()
+    assert len(page1) == 1
+    assert len(page2) == 1
+    assert {page1[0]["title"], page2[0]["title"]} == {"Alpha 讲义", "Alpha 习题"}
+
+    everything = client.get("/resources", headers=headers).json()
+    assert len(everything) == 3
+    assert client.get(
+        "/resources", headers=headers, params={"q": "Beta"}
+    ).json()[0]["title"] == "Beta 讲义"
+
+
 def test_smartart_text_is_extracted_from_diagram_data():
     from modules.resource.parsers import _smartart_lines
 
