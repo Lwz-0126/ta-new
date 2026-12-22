@@ -110,6 +110,14 @@ const prerequisiteCandidates = computed<FlatNode[]>(() => {
   return flat.value.filter(({ node }) => !hidden.has(node.id));
 });
 
+const titleById = computed(() => new Map(flat.value.map(({ node }) => [node.id, node.title])));
+const selectedPrerequisiteTitles = computed(() =>
+  (admin.unit?.prerequisites ?? []).map((id) => titleById.value.get(id) ?? id),
+);
+const selectedSuccessorTitles = computed(() =>
+  (admin.unit?.successors ?? []).map((id) => titleById.value.get(id) ?? id),
+);
+
 let pollTimer: number | null = null;
 
 function stopPolling(): void {
@@ -548,6 +556,21 @@ function exportMarkdown(): void {
               <p class="text-sm leading-6 text-slate-600">{{ admin.selected.summary }}</p>
             </div>
 
+            <div v-if="admin.unit" class="grid gap-3 rounded-xl border border-slate-100 bg-slate-50/60 p-3 sm:grid-cols-2">
+              <div>
+                <p class="mb-1.5 text-[11px] font-medium text-slate-400">先修知识点</p>
+                <p class="text-xs leading-5 text-slate-600">
+                  {{ selectedPrerequisiteTitles.length ? selectedPrerequisiteTitles.join("、") : "无" }}
+                </p>
+              </div>
+              <div>
+                <p class="mb-1.5 text-[11px] font-medium text-slate-400">后继知识点（由先修自动推导）</p>
+                <p class="text-xs leading-5 text-slate-600">
+                  {{ selectedSuccessorTitles.length ? selectedSuccessorTitles.join("、") : "无" }}
+                </p>
+              </div>
+            </div>
+
             <div>
               <p class="mb-1.5 text-[11px] font-medium text-slate-400">正文</p>
               <MarkdownContent v-if="admin.unit?.content_md" :content="admin.unit.content_md" />
@@ -870,8 +893,8 @@ function exportMarkdown(): void {
     <AppModal :open="generateOpen" title="从资料生成草稿" @close="generateOpen = false">
       <div class="space-y-4">
         <p class="text-xs leading-5 text-slate-500">
-          选一份已解析完成的资料，让模型按它草拟「章 → 知识点」。生成结果全部是「待确认」，需要你逐条审阅。
-          课程已有节点时不能生成（先删掉再生成）。
+          选一份已解析完成的资料，让模型按它草拟「章 → 知识点」。模型会同时填好难度、先修关系和资料定位，
+          后继由先修自动推导；结果全部是「待确认」，你只需逐条审阅。课程已有节点时不能生成（先删掉再生成）。
         </p>
 
         <label class="block">

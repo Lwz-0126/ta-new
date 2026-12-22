@@ -261,7 +261,7 @@ export async function generateCourse(courseId: string, resourceId: string): Prom
   return request<CourseDetail>(`/courses/${courseId}/generate`, {
     method: "POST",
     body: { resource_id: resourceId },
-    timeoutMs: 240_000,
+    timeoutMs: 300_000,
   });
 }
 
@@ -334,6 +334,6 @@ export async function generateCourseFromResource(resourceId: string): Promise<Co
 
   return request<CourseDetail>(`/courses/from-resource/${resourceId}`, {
     method: "POST",
-    timeoutMs: 240_000,
+    timeoutMs: 300_000,
   });
 }

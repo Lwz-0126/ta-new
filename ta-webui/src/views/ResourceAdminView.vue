@@ -531,7 +531,7 @@ onUnmounted(() => {
           <span class="text-[11px] leading-5 text-slate-600">
             解析完成后自动生成知识库草稿
             <span class="block text-[10px] text-slate-400">
-              会新建一门课程并调用模型（只取正文前 12000 字），结果全部「待确认」，需要人工审核；需要可用的模型配置。
+              会新建一门课程并调用模型（只取正文前 12000 字），自动填好难度、先修关系和资料定位；结果全部「待确认」，需要人工审核。
             </span>
           </span>
         </label>
