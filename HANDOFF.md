@@ -69,6 +69,9 @@ cd D:\projects\ta-new\ta-backend
 PPTX 图表/SmartArt/讲稿备注/页眉页脚过滤，PDF 重复页眉页脚与页码清理；启动时把中断的
 「解析中 / 生成中」任务标成失败并写明原因。
 前端已补：课程与资料列表的搜索 / 加载更多；审阅页可编辑节点的先修、同层排序与主要来源资料。
+生成草稿时模型会同时产出**难度、先修关系、资料定位**（后继由先修自动推导，资料定位落成
+`NodeResource.locator`）；生成模型可用 `GENERATION_MODEL` 单独指定（质量优先 `deepseek-v4-pro`，
+单次超时 `GENERATION_TIMEOUT_SECONDS`，默认 180 秒）。
 新接口：`PATCH /courses/{id}`、`POST /courses/{id}/unpublish`、`PUT/GET /resources/{id}/file`、
 `PATCH /resources/{id}/fragments/{fid}`。
 
