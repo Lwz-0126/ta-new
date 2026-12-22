@@ -31,6 +31,15 @@ class CourseStatus(StrEnum):
     PUBLISHED = "published"
 
 
+class GenerationStatus(StrEnum):
+    """后台生成知识树的状态：前端据此显示「生成中 / 失败」。"""
+
+    IDLE = "idle"
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"
+
+
 class Course(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     owner_id: int = Field(foreign_key="user.id", index=True)
@@ -39,6 +48,8 @@ class Course(SQLModel, table=True):
     status: str = CourseStatus.DRAFT.value
     # 自动生成知识库（LLM 草稿）失败时记录原因，给前端提示与重试入口用
     generation_error: str | None = None
+    # 生成状态：idle / running / done / failed（服务重启后 running 会被标记为 failed）
+    generation_status: str = GenerationStatus.IDLE.value
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 

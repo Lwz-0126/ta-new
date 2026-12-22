@@ -63,7 +63,11 @@ def _migrate_missing_columns() -> None:
         "agent_message": {"run_id": "VARCHAR"},
         "agent_run": {"model_calls": "INTEGER NOT NULL DEFAULT 0"},
         "agent_session": {"model": "VARCHAR NOT NULL DEFAULT ''"},
-        "course": {"generation_error": "VARCHAR"},
+        "course": {
+            "generation_error": "VARCHAR",
+            "generation_status": "VARCHAR NOT NULL DEFAULT 'idle'",
+        },
+        "resource": {"sha256": "VARCHAR NOT NULL DEFAULT ''"},
     }
     for table, columns in additions.items():
         if table not in inspector.get_table_names():

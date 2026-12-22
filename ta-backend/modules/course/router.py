@@ -22,6 +22,7 @@ from modules.course.schemas import (
     CourseDetail,
     CoursePublic,
     CourseSummary,
+    CourseUpdate,
     DeleteResult,
     NodeCreate,
     NodeDetail,
@@ -44,54 +45,105 @@ def list_courses(
     q: str = Query("", description="按标题/简介过滤"),
     offset: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=500),
+    include_drafts: bool = Query(
+        False, description="管理端为 true 时包含草稿/未发布课程；默认只返回已发布课程"
+    ),
 ) -> list[CourseSummary]:
     """当前用户的课程列表（含单元数与进度），支持关键词过滤与分页。"""
     assert user.id is not None
     return [
-        service.course_summary(session, course)
+        service.course_summary(session, course, include_drafts=include_drafts)
         for course in service.list_courses(
-            session, user.id, q=q, offset=offset, limit=limit
+            session,
+            user.id,
+            q=q,
+            offset=offset,
+            limit=limit,
+            include_drafts=include_drafts,
         )
     ]
 
 
 @router.post("")
 def create_course(body: CourseCreate, session: SessionDep, user: CurrentUser) -> CoursePublic:
-    """建课。`status` 可以顺手传 published，方便演示时课程直接是「已发布」。"""
+    """建课。无论传什么 status 一律建成草稿，必须人工审阅后才可发布。"""
     assert user.id is not None
     return CoursePublic.model_validate(service.create_course(session, user.id, body))
 
 
 @router.get("/{course_id}")
-def read_course(course_id: int, session: SessionDep, user: CurrentUser) -> CourseDetail:
+def read_course(
+    course_id: int,
+    session: SessionDep,
+    user: CurrentUser,
+    include_drafts: bool = Query(False, description="管理端为 true 时显示未确认内容"),
+) -> CourseDetail:
     """课程详情：标题、简介、状态和整棵知识树（章 -> 单元）。"""
     assert user.id is not None
     course = service.get_owned_course(session, course_id, user.id)
-    return service.course_detail(session, course)
+    return service.course_detail(session, course, include_drafts=include_drafts)
+
+
+@router.patch("/{course_id}")
+def update_course(
+    course_id: int,
+    body: CourseUpdate,
+    session: SessionDep,
+    user: CurrentUser,
+) -> CoursePublic:
+    """修改课程标题 / 简介；已发布的课程要先撤回发布。"""
+    assert user.id is not None
+    course = service.update_course(session, course_id, user.id, body)
+    return CoursePublic.model_validate(course)
+
+
+@router.post("/{course_id}/unpublish")
+def unpublish_course(course_id: int, session: SessionDep, user: CurrentUser) -> CoursePublic:
+    """撤回发布：课程回到草稿，之后可以继续修改。"""
+    assert user.id is not None
+    return CoursePublic.model_validate(service.unpublish_course(session, course_id, user.id))
 
 
 @router.get("/{course_id}/outline")
-def read_outline(course_id: int, session: SessionDep, user: CurrentUser) -> list[NodeSummary]:
+def read_outline(
+    course_id: int,
+    session: SessionDep,
+    user: CurrentUser,
+    include_drafts: bool = Query(False),
+) -> list[NodeSummary]:
     """L1/L2 大纲树，不含正文：给 Agent 定位用，也不怕一门课几百个知识点。"""
     assert user.id is not None
-    return service.outline(session, course_id, user.id)
+    return service.outline(session, course_id, user.id, include_drafts=include_drafts)
 
 
 @router.get("/{course_id}/knowledge.md", response_class=PlainTextResponse)
-def export_knowledge_md(course_id: int, session: SessionDep, user: CurrentUser) -> PlainTextResponse:
+def export_knowledge_md(
+    course_id: int,
+    session: SessionDep,
+    user: CurrentUser,
+    include_drafts: bool = Query(False),
+) -> PlainTextResponse:
     """渐进式披露的审阅视图：总览表 + 章节 + `<details>` 折叠正文。"""
     assert user.id is not None
-    content = service.knowledge_markdown(session, course_id, user.id)
+    content = service.knowledge_markdown(
+        session, course_id, user.id, include_drafts=include_drafts
+    )
     return PlainTextResponse(content, media_type="text/markdown; charset=utf-8")
 
 
 @router.get("/{course_id}/units/{unit_id}")
 def read_unit(
-    course_id: int, unit_id: int, session: SessionDep, user: CurrentUser
+    course_id: int,
+    unit_id: int,
+    session: SessionDep,
+    user: CurrentUser,
+    include_drafts: bool = Query(False),
 ) -> UnitDetail:
     """单元详情：正文 + 先修 / 后继 + 引用资料（含页码或时间轴）。"""
     assert user.id is not None
-    return service.unit_detail(session, course_id, unit_id, user.id)
+    return service.unit_detail(
+        session, course_id, unit_id, user.id, include_drafts=include_drafts
+    )
 
 
 @router.post("/{course_id}/nodes")
@@ -120,11 +172,16 @@ def review_node(
 
 @router.get("/{course_id}/resources")
 def read_course_resources(
-    course_id: int, session: SessionDep, user: CurrentUser
+    course_id: int,
+    session: SessionDep,
+    user: CurrentUser,
+    include_drafts: bool = Query(False),
 ) -> list[ResourceRef]:
     """课程级绑定的资料列表（不带定位）。"""
     assert user.id is not None
-    return service.course_resources(session, course_id, user.id)
+    return service.course_resources(
+        session, course_id, user.id, include_drafts=include_drafts
+    )
 
 
 @router.post("/{course_id}/resources/{resource_id}")
@@ -179,7 +236,7 @@ async def generate_course_nodes(
     """
     assert user.id is not None
     course = await service.generate_from_resource(session, course_id, user.id, body.resource_id)
-    return service.course_detail(session, course)
+    return service.course_detail(session, course, include_drafts=True)
 
 
 @router.post("/{course_id}/publish")
@@ -243,4 +300,4 @@ async def generate_course_from_resource(
     """
     assert user.id is not None
     course = await service.generate_course_from_resource(session, user.id, str(resource_id))
-    return service.course_detail(session, course)
+    return service.course_detail(session, course, include_drafts=True)

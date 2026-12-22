@@ -19,7 +19,7 @@ from sqlmodel import Session, select
 
 from core.database import enging
 from modules.course import service as course_service
-from modules.course.models import Course, KnowledgeNode
+from modules.course.models import Course, CourseStatus, KnowledgeNode, ReviewStatus
 from modules.resource.models import Resource
 
 
@@ -54,9 +54,13 @@ def read_session() -> Iterator[Session]:
 
 
 def owned_course(session: Session, course_id: int, user_id: int) -> Course | None:
-    """取当前用户拥有的课程；不属于该用户或不存在时返回 None（不抛异常）。"""
+    """取当前用户拥有且已发布的课程；草稿 / 不存在 / 非本人时返回 None。"""
     course = session.get(Course, course_id)
-    if course is None or course.owner_id != user_id:
+    if (
+        course is None
+        or course.owner_id != user_id
+        or course.status != CourseStatus.PUBLISHED.value
+    ):
         return None
     return course
 
@@ -86,6 +90,8 @@ def search_nodes(
         .join(Course, KnowledgeNode.course_id == Course.id)
         .where(
             Course.owner_id == user_id,
+            Course.status == CourseStatus.PUBLISHED.value,
+            KnowledgeNode.review_status == ReviewStatus.APPROVED.value,
             or_(
                 KnowledgeNode.title.like(pattern, escape="\\"),
                 KnowledgeNode.summary.like(pattern, escape="\\"),
@@ -195,7 +201,10 @@ def learning_path_text(
         titles = {
             str(node.id): node.title
             for node in session.exec(
-                select(KnowledgeNode).where(KnowledgeNode.course_id == real_course)
+                select(KnowledgeNode).where(
+                    KnowledgeNode.course_id == real_course,
+                    KnowledgeNode.review_status == ReviewStatus.APPROVED.value,
+                )
             ).all()
             if node.id is not None
         }

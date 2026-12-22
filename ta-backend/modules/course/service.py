@@ -19,6 +19,7 @@ from modules.course.models import (
     Course,
     CourseResource,
     CourseStatus,
+    GenerationStatus,
     KnowledgeNode,
     NodeResource,
     ReviewStatus,
@@ -28,6 +29,7 @@ from modules.course.schemas import (
     CourseDetail,
     CourseSummary,
     CourseTreeNode,
+    CourseUpdate,
     NodeCreate,
     NodeDetail,
     NodeSummary,
@@ -68,6 +70,11 @@ class CourseNotEmpty(ServiceError):
     default_detail = "课程已有知识树，先清空再生成"
 
 
+class CoursePublished(ServiceError):
+    code = "COURSE_PUBLISHED"
+    default_detail = "课程已发布，请先撤回发布再修改"
+
+
 class ResourceNotReady(ServiceError):
     code = "RESOURCE_NOT_READY"
     default_detail = "资料还没有解析完成，稍后再试"
@@ -94,14 +101,53 @@ def _children_map(nodes: Iterable[KnowledgeNode]) -> dict[int | None, list[Knowl
     return markdown._group(nodes)
 
 
+def _ensure_editable(course: Course) -> None:
+    """已发布的课程必须先撤回发布，才能修改内容 / 绑定资料 / 审阅。"""
+    if course.status == CourseStatus.PUBLISHED.value:
+        raise CoursePublished()
+
+
+def _visible_course(course: Course, include_drafts: bool) -> None:
+    """未发布课程只对有「草稿视角」的管理端 / 审阅端可见。"""
+    if not include_drafts and course.status != CourseStatus.PUBLISHED.value:
+        raise CourseNotFound()
+
+
+def _visible_nodes(
+    course: Course, nodes: list[KnowledgeNode], include_drafts: bool
+) -> list[KnowledgeNode]:
+    """学生 / Agent 视角只看已确认节点；管理端（include_drafts=True）看全部。"""
+    _visible_course(course, include_drafts)
+    if include_drafts:
+        return nodes
+    return [node for node in nodes if node.review_status == ReviewStatus.APPROVED.value]
+
+
 # ── 课程 ──────────────────────────────────────────────────────────────
 def create_course(session: Session, owner_id: int, data: CourseCreate) -> Course:
+    """建课：无论调用方传什么 status，一律先建成草稿，必须走审阅后再发布。"""
     course = Course(
         owner_id=owner_id,
         title=data.title.strip(),
         description=data.description,
-        status=data.status.value,
+        status=CourseStatus.DRAFT.value,
     )
+    session.add(course)
+    session.commit()
+    session.refresh(course)
+    return course
+
+
+def update_course(
+    session: Session, course_id: int, owner_id: int, data: CourseUpdate
+) -> Course:
+    """修改课程标题 / 简介；已发布的课程要先撤回发布。"""
+    course = get_owned_course(session, course_id, owner_id)
+    _ensure_editable(course)
+    if data.title is not None:
+        course.title = data.title.strip()
+    if data.description is not None:
+        course.description = data.description
     session.add(course)
     session.commit()
     session.refresh(course)
@@ -121,9 +167,12 @@ def list_courses(
     q: str = "",
     offset: int = 0,
     limit: int | None = None,
+    include_drafts: bool = False,
 ) -> list[Course]:
-    """列出我的课程（新到旧）；`q` 按标题/简介过滤，可传 offset/limit 分页。"""
+    """列出我的课程（新到旧）；默认只返回已发布课程，管理端传 include_drafts 看全部。"""
     statement = select(Course).where(Course.owner_id == owner_id)
+    if not include_drafts:
+        statement = statement.where(Course.status == CourseStatus.PUBLISHED.value)
     keyword = q.strip()
     if keyword:
         statement = statement.where(
@@ -152,8 +201,10 @@ def count_units(nodes: list[KnowledgeNode]) -> int:
     return sum(1 for node in nodes if node.id not in parents)
 
 
-def course_summary(session: Session, course: Course) -> CourseSummary:
-    nodes = list_nodes(session, course.id or 0)
+def course_summary(
+    session: Session, course: Course, include_drafts: bool = False
+) -> CourseSummary:
+    nodes = _visible_nodes(course, list_nodes(session, course.id or 0), include_drafts)
     return CourseSummary(
         id=str(course.id),
         title=course.title,
@@ -162,19 +213,23 @@ def course_summary(session: Session, course: Course) -> CourseSummary:
         unit_count=count_units(nodes),
         # 真实进度来自 learner 模块；MVP 恒为 0，页面照样渲染。
         progress=0,
-        generation_error=course.generation_error,
+        generation_error=course.generation_error if include_drafts else None,
+        generation_status=course.generation_status,
     )
 
 
-def course_detail(session: Session, course: Course) -> CourseDetail:
-    nodes = list_nodes(session, course.id or 0)
+def course_detail(
+    session: Session, course: Course, include_drafts: bool = False
+) -> CourseDetail:
+    nodes = _visible_nodes(course, list_nodes(session, course.id or 0), include_drafts)
     return CourseDetail(
         id=str(course.id),
         title=course.title,
         description=course.description,
         status=CourseStatus(course.status),
         tree=build_tree(nodes),
-        generation_error=course.generation_error,
+        generation_error=course.generation_error if include_drafts else None,
+        generation_status=course.generation_status,
     )
 
 
@@ -240,7 +295,8 @@ def get_node(session: Session, course_id: int, node_id: int) -> KnowledgeNode:
 def create_node(
     session: Session, course_id: int, owner_id: int, data: NodeCreate
 ) -> KnowledgeNode:
-    get_owned_course(session, course_id, owner_id)
+    course = get_owned_course(session, course_id, owner_id)
+    _ensure_editable(course)
 
     parent_id = to_id(data.parent_id)
     if parent_id is not None:
@@ -277,7 +333,8 @@ def set_review(
     owner_id: int,
     review_status: ReviewStatus,
 ) -> KnowledgeNode:
-    get_owned_course(session, course_id, owner_id)
+    course = get_owned_course(session, course_id, owner_id)
+    _ensure_editable(course)
     node = get_node(session, course_id, node_id)
     node.review_status = review_status.value
     session.add(node)
@@ -293,9 +350,19 @@ def update_node(
     owner_id: int,
     data: NodeUpdate,
 ) -> KnowledgeNode:
-    """审阅时修正节点内容：只更新请求里给出的字段。"""
-    get_owned_course(session, course_id, owner_id)
+    """审阅时修正节点内容：只更新请求里给出的字段；修改已确认节点会退回待确认。"""
+    course = get_owned_course(session, course_id, owner_id)
+    _ensure_editable(course)
     node = get_node(session, course_id, node_id)
+    previous = (
+        node.title,
+        node.summary,
+        node.content_md,
+        node.difficulty,
+        node.prerequisites,
+        node.order_index,
+        node.source_resource_id,
+    )
 
     if data.title is not None:
         node.title = data.title.strip()
@@ -315,6 +382,19 @@ def update_node(
             resource_service.get_owned_resource(session, source_id, owner_id)
         node.source_resource_id = source_id
 
+    current = (
+        node.title,
+        node.summary,
+        node.content_md,
+        node.difficulty,
+        node.prerequisites,
+        node.order_index,
+        node.source_resource_id,
+    )
+    # 内容被改过就必须重新确认：已确认节点自动退回「待确认」。
+    if node.review_status == ReviewStatus.APPROVED.value and current != previous:
+        node.review_status = ReviewStatus.DRAFT.value
+
     session.add(node)
     session.commit()
     session.refresh(node)
@@ -325,6 +405,8 @@ def publish_course(session: Session, course_id: int, owner_id: int) -> Course:
     """发布课程：必须所有节点都已确认，否则拒绝并说明还差几条。"""
     course = get_owned_course(session, course_id, owner_id)
     nodes = list_nodes(session, course_id)
+    if not nodes:
+        raise CourseNotReady("课程还没有任何知识点，不能发布")
     pending = [node for node in nodes if node.review_status != ReviewStatus.APPROVED.value]
     if pending:
         raise CourseNotReady(f"还有 {len(pending)} 条知识未确认，确认完再发布")
@@ -336,11 +418,42 @@ def publish_course(session: Session, course_id: int, owner_id: int) -> Course:
     return course
 
 
+def unpublish_course(session: Session, course_id: int, owner_id: int) -> Course:
+    """撤回发布：回到草稿状态后可以继续修改。已发布时节点均已确认，未改动的节点保留确认。"""
+    course = get_owned_course(session, course_id, owner_id)
+    if course.status != CourseStatus.PUBLISHED.value:
+        return course
+    course.status = CourseStatus.DRAFT.value
+    session.add(course)
+    session.commit()
+    session.refresh(course)
+    return course
+
+
+def recover_stale_generations(session: Session) -> int:
+    """启动时把上次进程中断的「生成中」课程标为失败，避免永远空课、无提示。"""
+    stale = list(
+        session.exec(
+            select(Course).where(
+                Course.generation_status == GenerationStatus.RUNNING.value
+            )
+        ).all()
+    )
+    for course in stale:
+        course.generation_status = GenerationStatus.FAILED.value
+        course.generation_error = "服务重启导致生成中断，请重新生成"
+        session.add(course)
+    if stale:
+        session.commit()
+    return len(stale)
+
+
 async def generate_from_resource(
     session: Session, course_id: int, owner_id: int, resource_id: str
 ) -> Course:
     """用一份已解析资料让模型草拟知识树（全部 draft，人工逐条确认后才可发布）。"""
     course = get_owned_course(session, course_id, owner_id)
+    _ensure_editable(course)
     if list_nodes(session, course_id):
         raise CourseNotEmpty()
 
@@ -349,43 +462,61 @@ async def generate_from_resource(
     if resource.status != "ready" or not resource.parsed_markdown.strip():
         raise ResourceNotReady()
 
-    draft = await generator.generate_tree(resource.parsed_markdown, title=resource.title)
-    if not draft.chapters:
-        raise generator.GenerationFailed("模型没有生成任何章节")
-
-    for chapter_index, chapter_data in enumerate(draft.chapters):
-        chapter = KnowledgeNode(
-            course_id=course_id,
-            parent_id=None,
-            order_index=chapter_index,
-            title=chapter_data.title.strip() or "未命名章节",
-            summary=chapter_data.summary.strip(),
-            difficulty=2,
-            source_resource_id=resource.id,
-            review_status=ReviewStatus.DRAFT.value,
-        )
-        session.add(chapter)
-        session.flush()
-
-        for unit_index, unit_data in enumerate(chapter_data.units):
-            session.add(
-                KnowledgeNode(
-                    course_id=course_id,
-                    parent_id=chapter.id,
-                    order_index=unit_index,
-                    title=unit_data.title.strip() or "未命名知识点",
-                    summary=unit_data.summary.strip(),
-                    content_md=unit_data.content_md,
-                    difficulty=2,
-                    source_resource_id=resource.id,
-                    review_status=ReviewStatus.DRAFT.value,
-                )
-            )
-
+    course.generation_status = GenerationStatus.RUNNING.value
     course.generation_error = None
+    session.add(course)
     session.commit()
     session.refresh(course)
-    return course
+
+    try:
+        draft = await generator.generate_tree(resource.parsed_markdown, title=resource.title)
+        if not draft.chapters:
+            raise generator.GenerationFailed("模型没有生成任何章节")
+
+        for chapter_index, chapter_data in enumerate(draft.chapters):
+            chapter = KnowledgeNode(
+                course_id=course_id,
+                parent_id=None,
+                order_index=chapter_index,
+                title=chapter_data.title.strip() or "未命名章节",
+                summary=chapter_data.summary.strip(),
+                difficulty=2,
+                source_resource_id=resource.id,
+                review_status=ReviewStatus.DRAFT.value,
+            )
+            session.add(chapter)
+            session.flush()
+
+            for unit_index, unit_data in enumerate(chapter_data.units):
+                session.add(
+                    KnowledgeNode(
+                        course_id=course_id,
+                        parent_id=chapter.id,
+                        order_index=unit_index,
+                        title=unit_data.title.strip() or "未命名知识点",
+                        summary=unit_data.summary.strip(),
+                        content_md=unit_data.content_md,
+                        difficulty=2,
+                        source_resource_id=resource.id,
+                        review_status=ReviewStatus.DRAFT.value,
+                    )
+                )
+
+        course = get_owned_course(session, course_id, owner_id)
+        course.generation_error = None
+        course.generation_status = GenerationStatus.DONE.value
+        session.commit()
+        session.refresh(course)
+        return course
+    except Exception as exc:  # noqa: BLE001 - 失败要写回课程状态，再抛给调用方
+        session.rollback()
+        failed = get_owned_course(session, course_id, owner_id)
+        failed.generation_status = GenerationStatus.FAILED.value
+        failed.generation_error = f"生成失败：{exc}"[:500]
+        session.add(failed)
+        session.commit()
+        session.refresh(failed)
+        raise
 
 
 async def generate_course_from_resource(
@@ -406,6 +537,10 @@ async def generate_course_from_resource(
         ),
     )
     course_id = course.id or 0
+    # 先标成「生成中」：进程若在模型调用期间挂掉，启动恢复会把它标成失败而不是永远空课。
+    course.generation_status = GenerationStatus.RUNNING.value
+    session.add(course)
+    session.commit()
     try:
         await generate_from_resource(session, course_id, owner_id, str(resource.id))
     except Exception:
@@ -427,10 +562,13 @@ def set_prerequisites(
     return node
 
 
-def outline(session: Session, course_id: int, owner_id: int) -> list[NodeSummary]:
+def outline(
+    session: Session, course_id: int, owner_id: int, include_drafts: bool = False
+) -> list[NodeSummary]:
     """L1/L2 大纲树：只有 id、标题、摘要、难度、审阅状态。"""
-    get_owned_course(session, course_id, owner_id)
-    grouped = _children_map(list_nodes(session, course_id))
+    course = get_owned_course(session, course_id, owner_id)
+    nodes = _visible_nodes(course, list_nodes(session, course_id), include_drafts)
+    grouped = _children_map(nodes)
 
     def walk(parent_id: int | None) -> list[NodeSummary]:
         return [
@@ -474,13 +612,22 @@ def node_resources(session: Session, node: KnowledgeNode) -> list[ResourceRef]:
 
 
 def unit_detail(
-    session: Session, course_id: int, node_id: int, owner_id: int
+    session: Session,
+    course_id: int,
+    node_id: int,
+    owner_id: int,
+    include_drafts: bool = False,
 ) -> UnitDetail:
-    get_owned_course(session, course_id, owner_id)
+    course = get_owned_course(session, course_id, owner_id)
+    nodes = _visible_nodes(course, list_nodes(session, course_id), include_drafts)
+    visible_ids = {node.id for node in nodes if node.id is not None}
     node = get_node(session, course_id, node_id)
-    nodes = list_nodes(session, course_id)
+    if node.id not in visible_ids:
+        raise KnowledgeNodeNotFound()
 
-    prerequisites = parse_id_list(node.prerequisites)
+    prerequisites = [
+        item for item in parse_id_list(node.prerequisites) if item in visible_ids
+    ]
     # 后继由全量节点反查：谁的先修里有我，谁就是我的后继。
     successors = [
         str(other.id)
@@ -502,7 +649,8 @@ def unit_detail(
 def bind_course_resource(
     session: Session, course_id: int, resource_id: int, owner_id: int
 ) -> None:
-    get_owned_course(session, course_id, owner_id)
+    course = get_owned_course(session, course_id, owner_id)
+    _ensure_editable(course)
     resource_service.get_owned_resource(session, resource_id, owner_id)
     if session.get(CourseResource, (course_id, resource_id)) is None:
         session.add(CourseResource(course_id=course_id, resource_id=resource_id))
@@ -517,7 +665,8 @@ def bind_node_resource(
     owner_id: int,
     locator: str = "",
 ) -> None:
-    get_owned_course(session, course_id, owner_id)
+    course = get_owned_course(session, course_id, owner_id)
+    _ensure_editable(course)
     node = get_node(session, course_id, node_id)
     resource_service.get_owned_resource(session, resource_id, owner_id)
 
@@ -562,7 +711,8 @@ def _prune_prerequisites(
 
 def delete_node(session: Session, course_id: int, node_id: int, owner_id: int) -> None:
     """删除一个节点及其整棵子树，同时清理资料引用和别人的先修字符串。"""
-    get_owned_course(session, course_id, owner_id)
+    course = get_owned_course(session, course_id, owner_id)
+    _ensure_editable(course)
     get_node(session, course_id, node_id)
 
     nodes = list_nodes(session, course_id)
@@ -596,7 +746,8 @@ def unbind_course_resource(
     session: Session, course_id: int, resource_id: int, owner_id: int
 ) -> None:
     """解除课程级绑定（没有绑定也当成功，接口幂等）。"""
-    get_owned_course(session, course_id, owner_id)
+    course = get_owned_course(session, course_id, owner_id)
+    _ensure_editable(course)
     link = session.get(CourseResource, (course_id, resource_id))
     if link is not None:
         session.delete(link)
@@ -611,7 +762,8 @@ def unbind_node_resource(
     owner_id: int,
 ) -> None:
     """解除知识点对某份资料的引用（没有也当成功）。"""
-    get_owned_course(session, course_id, owner_id)
+    course = get_owned_course(session, course_id, owner_id)
+    _ensure_editable(course)
     get_node(session, course_id, node_id)
     link = session.get(NodeResource, (node_id, resource_id))
     if link is not None:
@@ -633,9 +785,12 @@ def count_resource_usages(session: Session, resource_id: int) -> int:
     return len(node_links) + len(course_links) + len(source_nodes)
 
 
-def course_resources(session: Session, course_id: int, owner_id: int) -> list[ResourceRef]:
+def course_resources(
+    session: Session, course_id: int, owner_id: int, include_drafts: bool = False
+) -> list[ResourceRef]:
     """课程级绑定的资料列表（不带定位）。"""
-    get_owned_course(session, course_id, owner_id)
+    course = get_owned_course(session, course_id, owner_id)
+    _visible_course(course, include_drafts)
     links = session.exec(
         select(CourseResource).where(CourseResource.course_id == course_id)
     ).all()
@@ -648,10 +803,12 @@ def course_resources(session: Session, course_id: int, owner_id: int) -> list[Re
 
 
 # ── 两种文本视图 ──────────────────────────────────────────────────────
-def knowledge_markdown(session: Session, course_id: int, owner_id: int) -> str:
-    """给人审阅的渐进式披露 Markdown。"""
+def knowledge_markdown(
+    session: Session, course_id: int, owner_id: int, include_drafts: bool = False
+) -> str:
+    """给人审阅的渐进式披露 Markdown；默认只导出已发布/已确认内容。"""
     course = get_owned_course(session, course_id, owner_id)
-    nodes = list_nodes(session, course_id)
+    nodes = _visible_nodes(course, list_nodes(session, course_id), include_drafts)
     refs_by_node = {
         node.id: node_resources(session, node) for node in nodes if node.id is not None
     }
@@ -661,7 +818,10 @@ def knowledge_markdown(session: Session, course_id: int, owner_id: int) -> str:
     return markdown.render_review_markdown(course, nodes, refs_by_node, resource_count)
 
 
-def agent_outline(session: Session, course_id: int, owner_id: int) -> str:
-    """给 Agent 的精简大纲：只给编号、标题、摘要，省 Token。"""
+def agent_outline(
+    session: Session, course_id: int, owner_id: int, include_drafts: bool = False
+) -> str:
+    """给 Agent 的精简大纲：默认只给已发布课程里已确认的知识点。"""
     course = get_owned_course(session, course_id, owner_id)
-    return markdown.render_outline_for_agent(course, list_nodes(session, course_id))
+    nodes = _visible_nodes(course, list_nodes(session, course_id), include_drafts)
+    return markdown.render_outline_for_agent(course, nodes)

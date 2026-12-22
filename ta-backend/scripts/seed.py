@@ -28,7 +28,6 @@ from modules.course import service as course_service
 from modules.course.models import (
     Course,
     CourseResource,
-    CourseStatus,
     KnowledgeNode,
     NodeResource,
     ReviewStatus,
@@ -171,7 +170,6 @@ def _build_course(session: Session, owner_id: int, resources):
         CourseCreate(
             title=COURSE_TITLE,
             description=COURSE_DESCRIPTION,
-            status=CourseStatus.PUBLISHED,
         ),
     )
 
@@ -190,6 +188,7 @@ def _build_course(session: Session, owner_id: int, resources):
 
     units: dict[str, KnowledgeNode] = {}
     order: list[str] = []
+    created_nodes: list[KnowledgeNode] = []
 
     for chapter_index, (chapter_title, chapter_summary, chapter_units) in enumerate(CHAPTERS):
         chapter = course_service.create_node(
@@ -202,6 +201,7 @@ def _build_course(session: Session, owner_id: int, resources):
                 order_index=chapter_index,
             ),
         )
+        created_nodes.append(chapter)
         for unit_index, (unit_title, unit_summary, content) in enumerate(chapter_units):
             node = course_service.create_node(
                 session,
@@ -216,6 +216,7 @@ def _build_course(session: Session, owner_id: int, resources):
                     source_resource_id=str(main_resource.id) if main_resource else None,
                 ),
             )
+            created_nodes.append(node)
             units[unit_title] = node
             order.append(unit_title)
 
@@ -246,12 +247,12 @@ def _build_course(session: Session, owner_id: int, resources):
                 session, course.id, bst.id, video.id, owner_id, ""
             )
 
-    # 前三个单元标成已确认：让 knowledge.md 的「审阅进度」不是 0/N。
-    for unit_title in order[:3]:
-        node = units[unit_title]
+    # 发布前必须全部确认：把章和知识点都标成已确认，再走正式发布流程。
+    for node in created_nodes:
         course_service.set_review(
             session, course.id, node.id, owner_id, ReviewStatus.APPROVED
         )
+    course_service.publish_course(session, course.id, owner_id)
 
     return course
 

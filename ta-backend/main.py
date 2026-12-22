@@ -5,13 +5,16 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
 from sqlalchemy import text
+from sqlmodel import Session
 
 from core.database import SessionDep, enging, init_db
 from core.errors import install_error_handlers
 from core.llm import client
 from modules.agent.router import router as agent_router
 from modules.auth.router import router as auth_router
+from modules.course import service as course_service
 from modules.course.router import router as course_router
+from modules.resource import service as resource_service
 from modules.resource.router import router as resource_router
 
 _started_at = time.monotonic()
@@ -19,7 +22,13 @@ _started_at = time.monotonic()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    init_db()  # 启动：建表
+    init_db()  # 启动：建表 / 补列
+    # 上次进程被中断时，把卡在「解析中 / 生成中」的任务标成失败并写明原因，
+    # 避免前端永远显示加载中、课程永远空着。
+    with Session(enging) as session:
+        resource_service.backfill_resource_hashes(session)
+        resource_service.recover_stale_resources(session)
+        course_service.recover_stale_generations(session)
     yield  # 运行期间
     await client.close()  # 关闭：释放大模型连接
     enging.dispose()  # 关闭：释放连接池

@@ -156,7 +156,7 @@ class ToolTest(unittest.IsolatedAsyncioTestCase):
             db.add(user)
             db.commit()
             db.refresh(user)
-            course = Course(title="数据库系统", owner_id=user.id)
+            course = Course(title="数据库系统", owner_id=user.id, status="published")
             db.add(course)
             db.commit()
             db.refresh(course)
@@ -164,6 +164,7 @@ class ToolTest(unittest.IsolatedAsyncioTestCase):
                 course_id=course.id,
                 title="事务",
                 summary="ACID",
+                review_status="approved",
                 content_md="事务满足 ACID 四个特性：原子性、一致性、隔离性、持久性。",
             )
             db.add(node)
@@ -488,17 +489,23 @@ class KnowledgeToolTest(unittest.IsolatedAsyncioTestCase):
             db.commit()
             db.refresh(user)
             db.refresh(other)
-            course = Course(title="数据结构", owner_id=user.id)
+            course = Course(title="数据结构", owner_id=user.id, status="published")
             db.add(course)
             db.commit()
             db.refresh(course)
-            base = KnowledgeNode(course_id=course.id, title="数组与链表", content_md="顺序存储。")
+            base = KnowledgeNode(
+                course_id=course.id,
+                title="数组与链表",
+                review_status="approved",
+                content_md="顺序存储。",
+            )
             db.add(base)
             db.commit()
             db.refresh(base)
             target = KnowledgeNode(
                 course_id=course.id,
                 title="二叉搜索树",
+                review_status="approved",
                 content_md="左小右大。",
                 prerequisites=str(base.id),
             )
@@ -586,9 +593,9 @@ class CourseBridgeTest(unittest.TestCase):
             db.refresh(alice)
             db.refresh(bob)
 
-            c1 = Course(title="数据结构", owner_id=alice.id)
-            c2 = Course(title="算法", owner_id=alice.id)
-            c3 = Course(title="别人的课", owner_id=bob.id)
+            c1 = Course(title="数据结构", owner_id=alice.id, status="published")
+            c2 = Course(title="算法", owner_id=alice.id, status="published")
+            c3 = Course(title="别人的课", owner_id=bob.id, status="published")
             db.add(c1)
             db.add(c2)
             db.add(c3)
@@ -596,14 +603,17 @@ class CourseBridgeTest(unittest.TestCase):
 
             n1 = KnowledgeNode(
                 course_id=c1.id, title="二叉搜索树", summary="查找",
+                review_status="approved",
                 content_md="二叉搜索树的平均查找复杂度是 O(log n)，左子树小于根。",
             )
             n2 = KnowledgeNode(
                 course_id=c2.id, title="复杂度分析", summary="渐进记号",
+                review_status="approved",
                 content_md="渐进复杂度常用 Big O 表示，二叉搜索树查询是对数级。",
             )
             n3 = KnowledgeNode(
                 course_id=c3.id, title="私密知识点", summary="",
+                review_status="approved",
                 content_md="二叉搜索树是 bob 的私有内容。",
             )
             db.add(n1)
@@ -647,12 +657,13 @@ class CourseBridgeTest(unittest.TestCase):
             db.add(user)
             db.commit()
             db.refresh(user)
-            course = Course(title="数据结构", owner_id=user.id)
+            course = Course(title="数据结构", owner_id=user.id, status="published")
             db.add(course)
             db.commit()
             db.refresh(course)
             root = KnowledgeNode(
                 course_id=course.id, title="树与二叉树", summary="树的基本概念",
+                review_status="approved",
                 content_md="树的高度定义。",
             )
             db.add(root)
@@ -660,6 +671,7 @@ class CourseBridgeTest(unittest.TestCase):
             db.refresh(root)
             unit = KnowledgeNode(
                 course_id=course.id, parent_id=root.id, title="二叉搜索树",
+                review_status="approved",
                 summary="查找结构", content_md="BST 左小右大，查询 O(log n)。",
             )
             db.add(unit)
@@ -1278,6 +1290,81 @@ class AgentServiceTest(unittest.IsolatedAsyncioTestCase):
 
         with self.assertRaises(service.AgentSessionNotFound):
             service.list_messages(self.db, self.session_id, other.id)
+
+
+class DraftVisibilityTest(unittest.IsolatedAsyncioTestCase):
+    async def test_agent_ignores_draft_courses_and_unapproved_nodes(self) -> None:
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as db:
+            user = User(username="visibility_user", password_hash="x")
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+            draft_course = Course(title="草稿课", owner_id=user.id)
+            published_course = Course(
+                title="已发布课", owner_id=user.id, status="published"
+            )
+            db.add(draft_course)
+            db.add(published_course)
+            db.commit()
+            db.refresh(draft_course)
+            db.refresh(published_course)
+            approved = KnowledgeNode(
+                course_id=published_course.id,
+                title="确认点",
+                review_status="approved",
+                content_md="二叉搜索树是确认过的内容。",
+            )
+            unapproved = KnowledgeNode(
+                course_id=published_course.id,
+                title="未确认点",
+                review_status="draft",
+                content_md="二叉搜索树还没确认。",
+            )
+            draft_course_node = KnowledgeNode(
+                course_id=draft_course.id,
+                title="草稿课确认点",
+                review_status="approved",
+                content_md="二叉搜索树属于草稿课程。",
+            )
+            db.add(approved)
+            db.add(unapproved)
+            db.add(draft_course_node)
+            db.commit()
+            user_id = user.id
+            draft_id = draft_course.id
+            published_id = published_course.id
+            approved_id = approved.id
+            unapproved_id = unapproved.id
+
+        with patch.object(course_bridge, "enging", engine):
+            with Session(engine) as db:
+                hits = course_bridge.search_nodes(db, user_id, None, "二叉搜索树")
+                self.assertEqual([title for title, _ in hits], ["已发布课 / 确认点"])
+                # 指定草稿课程：直接搜不到、大纲也拿不到
+                self.assertEqual(
+                    course_bridge.search_nodes(db, user_id, str(draft_id), "二叉搜索树"), []
+                )
+                self.assertIsNone(
+                    course_bridge.agent_outline_text(db, user_id, str(draft_id))
+                )
+                # 已发布课程里的未确认节点也不能被 Agent 取到
+                self.assertIsNone(
+                    course_bridge.unit_detail_text(
+                        db, user_id, str(published_id), str(unapproved_id)
+                    )
+                )
+                self.assertIsNotNone(
+                    course_bridge.unit_detail_text(
+                        db, user_id, str(published_id), str(approved_id)
+                    )
+                )
+        engine.dispose()
 
 
 if __name__ == "__main__":

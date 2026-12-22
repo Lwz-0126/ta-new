@@ -28,7 +28,15 @@ TreeNodeKind = Literal["course", "chapter", "section", "unit"]
 class CourseCreate(BaseModel):
     title: str = Field(min_length=1, max_length=100)
     description: str = ""
+    # 兼容旧前端仍会传 status；服务端一律建为草稿，不能绕过审阅直接发布。
     status: CourseStatus = CourseStatus.DRAFT
+
+
+class CourseUpdate(BaseModel):
+    """修改课程基本信息（标题 / 简介）；只传要改的字段。"""
+
+    title: str | None = Field(default=None, min_length=1, max_length=100)
+    description: str | None = None
 
 
 class CoursePublic(BaseModel):
@@ -40,6 +48,8 @@ class CoursePublic(BaseModel):
     status: CourseStatus
     # 自动生成知识库失败时的原因（成功时不返回内容）
     generation_error: str | None = None
+    # 生成状态：idle / running / done / failed
+    generation_status: str | None = None
 
 
 class CourseSummary(CoursePublic):
