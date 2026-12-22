@@ -41,6 +41,8 @@ class Resource(SQLModel, table=True):
     size_bytes: int = 0
     # 相对 upload_dir 的内部文件名（uuid 重命名），接口出参永远不含这个字段。
     storage_path: str = ""
+    # 文件内容哈希：同一用户重复上传同一份文件时拦下来（旧数据可能为空串）
+    sha256: str = Field(default="", index=True)
     status: str = ParseStatus.IMPORTED.value
     parsed_markdown: str = ""
     error_message: str | None = None

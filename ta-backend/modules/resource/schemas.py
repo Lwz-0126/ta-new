@@ -33,6 +33,14 @@ class Fragment(BaseModel):
     genre: Genre = "讲解"
 
 
+class FragmentUpdate(BaseModel):
+    """人工修正片段：只传要改的字段；改文字后没传 genre 会重新猜一次体裁。"""
+
+    locator: str | None = None
+    text: str | None = None
+    genre: Genre | None = None
+
+
 class ResourceSummary(BaseModel):
     """列表与上传返回：刻意不含 fragments 和正文，避免一次拉几兆文本。"""
 
@@ -40,6 +48,9 @@ class ResourceSummary(BaseModel):
 
     id: IdStr
     title: str
+    # 原始文件名 / 后缀：前端「打开原件」用它决定是预览还是下载
+    filename: str = ""
+    file_ext: str = ""
     type: ResourceType
     status: ParseStatus
     size_bytes: int

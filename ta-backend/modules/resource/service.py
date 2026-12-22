@@ -10,6 +10,7 @@
 这样既不会成环，也不违反「跨模块只走 service」的约定。
 """
 
+import hashlib
 from pathlib import Path
 from uuid import uuid4
 
@@ -20,7 +21,12 @@ from core.config import settings
 from core.errors import ServiceError
 from modules.resource.models import ParseStatus, Resource, ResourceFragment, ResourceType
 from modules.resource.parsers import PARSERS, VIDEO_EXTENSIONS, fragmentize, guess_genre
-from modules.resource.schemas import Fragment, ResourceDetail, ResourceSummary
+from modules.resource.schemas import (
+    Fragment,
+    FragmentUpdate,
+    ResourceDetail,
+    ResourceSummary,
+)
 
 # service.py -> resource -> modules -> ta-backend
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
@@ -53,6 +59,21 @@ class ResourceInUse(ServiceError):
     default_detail = "资源还被课程引用，先解除引用再删除"
 
 
+class DuplicateResource(ServiceError):
+    code = "DUPLICATE_RESOURCE"
+    default_detail = "这份资料已经上传过"
+
+
+class FragmentNotFound(ServiceError):
+    code = "FRAGMENT_NOT_FOUND"
+    default_detail = "片段不存在"
+
+
+class ResourceBusy(ServiceError):
+    code = "RESOURCE_BUSY"
+    default_detail = "资料正在解析中，稍后再替换"
+
+
 # ── 路径与校验 ────────────────────────────────────────────────────────
 def storage_root() -> Path:
     """落盘根目录。相对路径按 ta-backend 根目录解析，避免「在哪个目录启动」影响结果。"""
@@ -67,6 +88,34 @@ def _resolve_ext(filename: str) -> str:
     if ext in VIDEO_EXTENSIONS or ext in PARSERS:
         return ext
     raise UnsupportedFileType(f"暂不支持的文件格式：{ext or '无后缀'}")
+
+
+def _validate_upload(filename: str, data: bytes) -> tuple[str, str]:
+    """校验后缀 / 空文件 / 大小；返回 (扩展名, 用于展示的原始文件名)。"""
+    ext = _resolve_ext(filename)
+    if not data:
+        raise EmptyFile()
+    if len(data) > settings.max_upload_mb * 1024 * 1024:
+        raise FileTooLarge(f"文件超过 {settings.max_upload_mb}MB 上限")
+    return ext, Path(filename).name
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _ensure_not_duplicate(
+    session: Session, owner_id: int, digest: str, exclude_id: int | None = None
+) -> None:
+    """同一用户上传内容完全相同的文件时拦下，避免资料库重复。"""
+    statement = select(Resource).where(
+        Resource.owner_id == owner_id, Resource.sha256 == digest
+    )
+    if exclude_id is not None:
+        statement = statement.where(Resource.id != exclude_id)
+    existing = session.exec(statement).first()
+    if existing is not None:
+        raise DuplicateResource(f"这份资料已经上传过：{existing.title}")
 
 
 # ── 上传 / 解析 ───────────────────────────────────────────────────────
@@ -84,18 +133,15 @@ def create_resource(
     `parse_resource_by_id` 解析（上传接口用这个模式，避免长请求超时）。
     解析失败也保留记录和文件，方便排查与重试。
     """
-    ext = _resolve_ext(filename)
-    if not data:
-        raise EmptyFile()
-    if len(data) > settings.max_upload_mb * 1024 * 1024:
-        raise FileTooLarge(f"文件超过 {settings.max_upload_mb}MB 上限")
+    ext, safe_name = _validate_upload(filename, data)
+    digest = _sha256(data)
+    _ensure_not_duplicate(session, owner_id, digest)
 
     root = storage_root()
     root.mkdir(parents=True, exist_ok=True)
     stored_name = f"{uuid4().hex}{ext}"
     (root / stored_name).write_bytes(data)
 
-    safe_name = Path(filename).name
     resource = Resource(
         owner_id=owner_id,
         title=(title or "").strip() or safe_name,
@@ -104,6 +150,7 @@ def create_resource(
         type=(ResourceType.VIDEO if ext in VIDEO_EXTENSIONS else ResourceType.PPT).value,
         size_bytes=len(data),
         storage_path=stored_name,
+        sha256=digest,
         status=ParseStatus.PARSING.value,
     )
     session.add(resource)
@@ -122,6 +169,46 @@ def create_resource(
         return resource
 
     return parse_resource(session, resource)
+
+
+def replace_resource_file(
+    session: Session, resource: Resource, filename: str, data: bytes
+) -> Resource:
+    """替换已上传文件：保留资料 id 与课程引用，清空旧解析结果并重新进入解析。"""
+    if resource.status == ParseStatus.PARSING.value:
+        raise ResourceBusy()
+
+    ext, safe_name = _validate_upload(filename, data)
+    digest = _sha256(data)
+    _ensure_not_duplicate(session, resource.owner_id, digest, exclude_id=resource.id)
+
+    root = storage_root()
+    root.mkdir(parents=True, exist_ok=True)
+    stored_name = f"{uuid4().hex}{ext}"
+    (root / stored_name).write_bytes(data)
+
+    old_path = resource.storage_path
+    resource.filename = safe_name
+    resource.file_ext = ext
+    resource.type = (
+        ResourceType.VIDEO if ext in VIDEO_EXTENSIONS else ResourceType.PPT
+    ).value
+    resource.size_bytes = len(data)
+    resource.sha256 = digest
+    resource.storage_path = stored_name
+    resource.parsed_markdown = ""
+    resource.error_message = None
+    resource.status = (
+        ParseStatus.IMPORTED if ext in VIDEO_EXTENSIONS else ParseStatus.PARSING
+    ).value
+    _replace_fragments(session, resource, "")
+    session.add(resource)
+    session.commit()
+    session.refresh(resource)
+
+    if old_path and old_path != stored_name:
+        (root / old_path).unlink(missing_ok=True)
+    return resource
 
 
 def reparse_resource(session: Session, resource: Resource) -> Resource:
@@ -156,12 +243,48 @@ def parse_resource_by_id(resource_id: int, bind=None) -> None:
         parse_resource(session, resource)
 
 
+def backfill_resource_hashes(session: Session) -> int:
+    """给升级前上传的资料补算内容哈希，让「重复上传拦截」对旧资料也生效。"""
+    rows = list(
+        session.exec(select(Resource).where(Resource.sha256 == "")).all()
+    )
+    updated = 0
+    for resource in rows:
+        path = storage_root() / resource.storage_path
+        try:
+            resource.sha256 = _sha256(path.read_bytes())
+        except OSError:
+            continue
+        session.add(resource)
+        updated += 1
+    if updated:
+        session.commit()
+    return updated
+
+
+def recover_stale_resources(session: Session) -> int:
+    """启动时把上次进程中断的「解析中」资料标为失败，前端可以点击重新解析。"""
+    stale = list(
+        session.exec(
+            select(Resource).where(Resource.status == ParseStatus.PARSING.value)
+        ).all()
+    )
+    for resource in stale:
+        resource.status = ParseStatus.FAILED.value
+        resource.error_message = "服务重启，解析中断，请点击重新解析"
+        session.add(resource)
+    if stale:
+        session.commit()
+    return len(stale)
+
+
 def create_course_for_resource(session: Session, resource: Resource, owner_id: int) -> int | None:
     """为「自动生成知识库」建一门空的草稿课程；视频等不解析的资料返回 None。"""
     if resource.file_ext in VIDEO_EXTENSIONS:
         return None
 
     from modules.course import service as course_service
+    from modules.course.models import GenerationStatus
     from modules.course.schemas import CourseCreate
 
     course = course_service.create_course(
@@ -172,18 +295,24 @@ def create_course_for_resource(session: Session, resource: Resource, owner_id: i
             description="由资料自动生成的知识库草稿",
         ),
     )
+    # 立即可见「生成中」；若进程在后台任务期间重启，启动恢复会改成失败并给出原因。
+    course.generation_status = GenerationStatus.RUNNING.value
+    session.add(course)
+    session.commit()
+    session.refresh(course)
     return course.id
 
 
 def _mark_generation_failed(bind, course_id: int, message: str) -> None:
     """后台生成失败时把原因写到课程上，前端能看到并手动重试。"""
-    from modules.course.models import Course
+    from modules.course.models import Course, GenerationStatus
 
     with Session(bind) as session:
         course = session.get(Course, course_id)
         if course is None:
             return
         course.generation_error = message[:500]
+        course.generation_status = GenerationStatus.FAILED.value
         session.add(course)
         session.commit()
 
@@ -199,6 +328,7 @@ async def parse_and_generate(
     with Session(target) as session:
         resource = session.get(Resource, resource_id)
         if resource is None:
+            _mark_generation_failed(target, course_id, "资料不存在，无法生成知识库")
             return
         if resource.status == ParseStatus.PARSING.value:
             parse_resource(session, resource)
@@ -242,6 +372,33 @@ def _load_fragments(session: Session, resource: Resource) -> list[ResourceFragme
         .order_by(ResourceFragment.order_index, ResourceFragment.id)
     )
     return list(session.exec(statement).all())
+
+
+def update_fragment(
+    session: Session,
+    resource_id: int,
+    fragment_id: int,
+    owner_id: int,
+    data: FragmentUpdate,
+) -> ResourceFragment:
+    """人工修正片段（定位 / 文字 / 体裁）；改文字后没指定体裁会重新按关键词猜。"""
+    resource = get_owned_resource(session, resource_id, owner_id)
+    fragment = session.get(ResourceFragment, fragment_id)
+    if fragment is None or fragment.resource_id != resource.id:
+        raise FragmentNotFound()
+
+    if data.locator is not None:
+        fragment.locator = data.locator.strip()
+    if data.text is not None:
+        fragment.text = data.text.strip()
+        fragment.genre = data.genre or guess_genre(fragment.text)
+    elif data.genre is not None:
+        fragment.genre = data.genre
+
+    session.add(fragment)
+    session.commit()
+    session.refresh(fragment)
+    return fragment
 
 
 def parse_resource(session: Session, resource: Resource) -> Resource:

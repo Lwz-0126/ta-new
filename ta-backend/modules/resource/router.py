@@ -4,9 +4,11 @@
 `{code, detail}`（默认 400）。
 """
 
+import mimetypes
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, UploadFile
+from fastapi.responses import FileResponse
 
 from core.database import SessionDep
 from modules.auth.deps import get_current_user
@@ -16,6 +18,8 @@ from modules.resource.models import ParseStatus
 from modules.resource.parsers import VIDEO_EXTENSIONS
 from modules.resource.schemas import (
     DeleteResult,
+    Fragment,
+    FragmentUpdate,
     ResourceContent,
     ResourceDetail,
     ResourceSummary,
@@ -108,6 +112,69 @@ def read_resource(resource_id: int, session: SessionDep, user: CurrentUser) -> R
     """资料详情：带解析片段（页码 / 时间轴）与失败原因。"""
     assert user.id is not None
     return service.build_detail(session, service.get_owned_resource(session, resource_id, user.id))
+
+
+@router.put("/{resource_id}/file")
+async def replace_resource_file(
+    resource_id: int,
+    background_tasks: BackgroundTasks,
+    session: SessionDep,
+    user: CurrentUser,
+    file: UploadFile = File(...),
+) -> ResourceSummary:
+    """替换文件：保留资料 id 和课程引用，清空旧解析结果后重新解析。"""
+    assert user.id is not None
+    resource = service.get_owned_resource(session, resource_id, user.id)
+    data = await file.read()
+    resource = service.replace_resource_file(
+        session, resource, file.filename or "untitled", data
+    )
+    if resource.status == ParseStatus.PARSING.value and resource.id is not None:
+        background_tasks.add_task(
+            service.parse_resource_by_id, resource.id, session.get_bind()
+        )
+    return service.build_summary(resource)
+
+
+@router.patch("/{resource_id}/fragments/{fragment_id}")
+def update_fragment(
+    resource_id: int,
+    fragment_id: int,
+    body: FragmentUpdate,
+    session: SessionDep,
+    user: CurrentUser,
+) -> Fragment:
+    """人工修正某个片段（定位 / 文字 / 体裁）。"""
+    assert user.id is not None
+    row = service.update_fragment(session, resource_id, fragment_id, user.id, body)
+    return Fragment(
+        id=str(row.id),
+        text=row.text,
+        locator=row.locator or None,
+        genre=row.genre,  # type: ignore[arg-type]
+    )
+
+
+@router.get("/{resource_id}/file")
+def read_file(resource_id: int, session: SessionDep, user: CurrentUser) -> FileResponse:
+    """下载 / 预览原始文件；前端凭登录态取 blob 后自己打开或下载。"""
+    assert user.id is not None
+    resource = service.get_owned_resource(session, resource_id, user.id)
+    path = service.storage_root() / resource.storage_path
+    if not path.is_file():
+        raise service.ResourceNotFound("原始文件不存在")
+    if resource.file_ext in {".md", ".txt", ".srt"}:
+        media_type = "text/plain; charset=utf-8"
+    elif resource.file_ext == ".vtt":
+        media_type = "text/vtt; charset=utf-8"
+    else:
+        media_type = mimetypes.guess_type(resource.filename)[0] or "application/octet-stream"
+    return FileResponse(
+        path,
+        media_type=media_type,
+        filename=resource.filename or path.name,
+        content_disposition_type="inline",
+    )
 
 
 @router.get("/{resource_id}/content")

@@ -230,3 +230,251 @@ def test_reparse_resource(client, auth):
     detail = wait_ready(client, headers, body["id"])
     assert detail["status"] == "ready"
     assert len(detail["fragments"]) == 1
+
+
+def test_duplicate_upload_is_rejected(client, auth):
+    headers = auth()
+    data = "## 第 1 页\n\n唯一内容".encode("utf-8")
+    first = upload(client, headers, "a.md", data, "第一份").json()
+    wait_ready(client, headers, first["id"])
+
+    second = upload(client, headers, "b.md", data, "第二份")
+    assert second.status_code == 400
+    assert second.json()["code"] == "DUPLICATE_RESOURCE"
+    assert "第一份" in second.json()["detail"]
+
+    assert client.delete(f"/resources/{first['id']}", headers=headers).status_code == 200
+    again = upload(client, headers, "b.md", data, "第二份")
+    assert again.status_code == 200
+
+
+def test_replace_resource_file_keeps_id_binding_and_reparses(client, auth):
+    headers = auth()
+    created = upload(
+        client, headers, "old.md", "## 第 1 页\n\n旧内容".encode("utf-8"), "可替换"
+    ).json()
+    wait_ready(client, headers, created["id"])
+
+    course = client.post(
+        "/courses", headers=headers, json={"title": "绑定课"}
+    ).json()
+    bound = client.post(
+        f"/courses/{course['id']}/resources/{created['id']}", headers=headers
+    )
+    assert bound.status_code == 200, bound.text
+
+    replaced = client.put(
+        f"/resources/{created['id']}/file",
+        headers=headers,
+        files={"file": ("new.md", "## 第 1 页\n\n新内容".encode("utf-8"), "text/markdown")},
+    )
+    assert replaced.status_code == 200, replaced.text
+    assert replaced.json()["id"] == created["id"]
+
+    detail = wait_ready(client, headers, created["id"])
+    assert detail["status"] == "ready"
+    assert "新内容" in detail["fragments"][0]["text"]
+    assert "旧内容" not in detail["fragments"][0]["text"]
+
+    refs = client.get(
+        f"/courses/{course['id']}/resources",
+        headers=headers,
+        params={"include_drafts": "true"},
+    ).json()
+    assert [ref["resource_id"] for ref in refs] == [created["id"]]
+
+    file_response = client.get(f"/resources/{created['id']}/file", headers=headers)
+    assert file_response.status_code == 200
+    assert "新内容" in file_response.content.decode("utf-8")
+
+
+def test_fragment_can_be_edited_and_file_is_owner_only(client, auth):
+    headers = auth()
+    created = upload(
+        client, headers, "edit.md", "## 第 1 页\n\n原始文字".encode("utf-8"), "可编辑"
+    ).json()
+    detail = wait_ready(client, headers, created["id"])
+    fragment = detail["fragments"][0]
+
+    updated = client.patch(
+        f"/resources/{created['id']}/fragments/{fragment['id']}",
+        headers=headers,
+        json={"text": "习题 3.2：手工改过的文字", "locator": "第 9 页"},
+    )
+    assert updated.status_code == 200, updated.text
+    body = updated.json()
+    assert body["text"] == "习题 3.2：手工改过的文字"
+    assert body["locator"] == "第 9 页"
+    assert body["genre"] == "习题"
+
+    after = client.get(f"/resources/{created['id']}", headers=headers).json()
+    assert after["fragments"][0]["text"] == "习题 3.2：手工改过的文字"
+
+    missing = client.patch(
+        f"/resources/{created['id']}/fragments/999999",
+        headers=headers,
+        json={"text": "x"},
+    )
+    assert missing.status_code == 400
+    assert missing.json()["code"] == "FRAGMENT_NOT_FOUND"
+
+    bob = auth("bob")
+    denied = client.patch(
+        f"/resources/{created['id']}/fragments/{fragment['id']}",
+        headers=bob,
+        json={"text": "x"},
+    )
+    assert denied.status_code == 400
+    assert denied.json()["code"] == "RESOURCE_NOT_FOUND"
+    assert client.get(f"/resources/{created['id']}/file", headers=bob).status_code == 400
+
+
+def test_recover_stale_resources_marks_failed():
+    from sqlmodel import Session, SQLModel, create_engine, select
+
+    from modules.resource.models import Resource
+    from modules.resource.service import recover_stale_resources
+
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(Resource(owner_id=1, title="解析中", status="parsing"))
+        session.add(Resource(owner_id=1, title="完成", status="ready"))
+        session.commit()
+
+        assert recover_stale_resources(session) == 1
+
+        parsing = session.exec(
+            select(Resource).where(Resource.title == "解析中")
+        ).one()
+        ready = session.exec(select(Resource).where(Resource.title == "完成")).one()
+        assert parsing.status == "failed"
+        assert "重启" in (parsing.error_message or "")
+        assert ready.status == "ready"
+    engine.dispose()
+
+
+def test_pdf_strips_repeated_header_and_page_numbers():
+    from modules.resource.parsers import _strip_pdf_chrome
+
+    cleaned = _strip_pdf_chrome(
+        [
+            (1, ["课程名", "正文一", "1"]),
+            (2, ["课程名", "正文二", "2"]),
+            (3, ["课程名", "正文三", "3"]),
+        ]
+    )
+    assert [index for index, _ in cleaned] == [1, 2, 3]
+    assert all("课程名" not in text for _, text in cleaned)
+    assert [text for _, text in cleaned] == ["正文一", "正文二", "正文三"]
+
+
+def test_pptx_extracts_chart_values_and_speaker_notes():
+    from pathlib import Path
+
+    from pptx import Presentation
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+    from pptx.util import Inches
+
+    from modules.resource.parsers import _parse_pptx
+
+    runtime = Path(__file__).resolve().parent / ".runtime"
+    runtime.mkdir(parents=True, exist_ok=True)
+    path = runtime / "chart.pptx"
+
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(0.5)).text_frame.text = (
+        "标题文本"
+    )
+    chart_data = CategoryChartData()
+    chart_data.categories = ["Q1", "Q2"]
+    chart_data.add_series("销售额", (10, 20))
+    slide.shapes.add_chart(
+        XL_CHART_TYPE.COLUMN_CLUSTERED,
+        Inches(1),
+        Inches(2),
+        Inches(4),
+        Inches(3),
+        chart_data,
+    )
+    slide.notes_slide.notes_text_frame.text = "这是讲稿备注"
+    prs.save(path)
+
+    markdown = _parse_pptx(path)
+    assert "标题文本" in markdown
+    assert "销售额" in markdown
+    assert "Q1=10" in markdown
+    assert "讲稿备注" in markdown
+    assert "这是讲稿备注" in markdown
+
+
+def test_pptx_keeps_numeric_content_not_page_number():
+    from pathlib import Path
+
+    from pptx import Presentation
+    from pptx.util import Inches
+
+    from modules.resource.parsers import _parse_pptx
+
+    runtime = Path(__file__).resolve().parent / ".runtime"
+    runtime.mkdir(parents=True, exist_ok=True)
+    path = runtime / "numbers.pptx"
+
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    slide.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(0.5)).text_frame.text = "21"
+    slide.shapes.add_textbox(Inches(1), Inches(5), Inches(2), Inches(0.5)).text_frame.text = "1"
+    prs.save(path)
+
+    markdown = _parse_pptx(path)
+    assert "21" in markdown
+    assert markdown.split("\n\n", 1)[1].splitlines() == ["21"]
+
+
+def test_markdown_with_utf8_bom_keeps_heading(client, auth):
+    headers = auth()
+    created = upload(
+        client,
+        headers,
+        "bom.md",
+        b"\xef\xbb\xbf## Page 1\n\nBOM content",
+        "带 BOM 的讲义",
+    ).json()
+    detail = wait_ready(client, headers, created["id"])
+    assert detail["fragments"][0]["locator"] == "Page 1"
+    assert detail["fragments"][0]["text"] == "BOM content"
+
+
+def test_smartart_text_is_extracted_from_diagram_data():
+    from modules.resource.parsers import _smartart_lines
+
+    xml = (
+        '<dgm:dataModel xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" '
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+        "<dgm:ptLst><dgm:pt><dgm:t><a:p><a:r><a:t>根节点</a:t></a:r></a:p></dgm:t>"
+        "</dgm:pt></dgm:ptLst></dgm:dataModel>"
+    ).encode("utf-8")
+
+    class TargetPart:
+        blob = xml
+
+    class Rel:
+        reltype = (
+            "http://schemas.openxmlformats.org/officeDocument/2006/"
+            "relationships/diagramData"
+        )
+        target_part = TargetPart()
+
+    class Rels:
+        def values(self):
+            return [Rel()]
+
+    class Part:
+        rels = Rels()
+
+    class Slide:
+        part = Part()
+
+    assert _smartart_lines(Slide()) == ["根节点"]
