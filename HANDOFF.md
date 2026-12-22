@@ -68,6 +68,7 @@ cd D:\projects\ta-new\ta-backend
 资料重复上传拦截、替换文件、打开原件并跳页、片段人工修正、详情片段分页；
 PPTX 图表/SmartArt/讲稿备注/页眉页脚过滤，PDF 重复页眉页脚与页码清理；启动时把中断的
 「解析中 / 生成中」任务标成失败并写明原因。
+前端已补：课程与资料列表的搜索 / 加载更多；审阅页可编辑节点的先修、同层排序与主要来源资料。
 新接口：`PATCH /courses/{id}`、`POST /courses/{id}/unpublish`、`PUT/GET /resources/{id}/file`、
 `PATCH /resources/{id}/fragments/{fid}`。
 
