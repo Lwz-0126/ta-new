@@ -11,6 +11,7 @@
 """
 
 import hashlib
+import shutil
 from pathlib import Path
 from uuid import uuid4
 
@@ -19,6 +20,7 @@ from sqlmodel import Session, select
 
 from core.config import settings
 from core.errors import ServiceError
+from modules.resource import preview as preview_renderer
 from modules.resource.models import ParseStatus, Resource, ResourceFragment, ResourceType
 from modules.resource.parsers import PARSERS, VIDEO_EXTENSIONS, fragmentize, guess_genre
 from modules.resource.schemas import (
@@ -79,6 +81,33 @@ def storage_root() -> Path:
     """落盘根目录。相对路径按 ta-backend 根目录解析，避免「在哪个目录启动」影响结果。"""
     root = Path(settings.upload_dir)
     return root if root.is_absolute() else BACKEND_ROOT / root
+
+
+def preview_root() -> Path:
+    """页面预览缓存根目录（与上传文件分开，仍放在 storage/ 下，不提交）。"""
+    return storage_root().parent / "previews"
+
+
+def _preview_cache_dir(resource: Resource) -> Path:
+    digest = resource.sha256 or resource.storage_path or "current"
+    return preview_root() / str(resource.id or 0) / digest
+
+
+def _clear_previews(resource_id: int | None) -> None:
+    if resource_id is None:
+        return
+    shutil.rmtree(preview_root() / str(resource_id), ignore_errors=True)
+
+
+def page_preview_path(resource: Resource, page: int) -> Path:
+    """返回资料第 page 页的 PNG 路径（按需渲染并缓存）。"""
+    source = storage_root() / resource.storage_path
+    return preview_renderer.ensure_page_preview(
+        source,
+        ext=resource.file_ext,
+        page=page,
+        cache_dir=_preview_cache_dir(resource),
+    )
 
 
 def _resolve_ext(filename: str) -> str:
@@ -208,6 +237,7 @@ def replace_resource_file(
 
     if old_path and old_path != stored_name:
         (root / old_path).unlink(missing_ok=True)
+    _clear_previews(resource.id)
     return resource
 
 
@@ -522,6 +552,7 @@ def delete_resource(session: Session, resource: Resource) -> None:
     """删库（含片段）+ 删磁盘文件。有引用时调用方应先拦下（见 router）。"""
     session.execute(delete(ResourceFragment).where(ResourceFragment.resource_id == resource.id))
     (storage_root() / resource.storage_path).unlink(missing_ok=True)
+    _clear_previews(resource.id)
     session.delete(resource)
     session.commit()
 

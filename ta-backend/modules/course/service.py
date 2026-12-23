@@ -612,6 +612,8 @@ def _resource_ref(resource, locator: str) -> ResourceRef:
         resource_id=str(resource.id),
         title=resource.title,
         type=ResourceType(resource.type),
+        filename=resource.filename,
+        file_ext=resource.file_ext,
         locator=locator or None,
     )
 

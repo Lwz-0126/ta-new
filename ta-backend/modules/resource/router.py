@@ -7,7 +7,16 @@
 import mimetypes
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, UploadFile
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    Path,
+    Query,
+    UploadFile,
+)
 from fastapi.responses import FileResponse
 
 from core.database import SessionDep
@@ -152,6 +161,27 @@ def update_fragment(
         text=row.text,
         locator=row.locator or None,
         genre=row.genre,  # type: ignore[arg-type]
+    )
+
+
+@router.get("/{resource_id}/pages/{page}")
+def read_page(
+    resource_id: int,
+    page: int = Path(ge=1),
+    *,
+    session: SessionDep,
+    user: CurrentUser,
+) -> FileResponse:
+    """把原始 PDF / PPTX 的第 N 页渲染成 PNG，供知识点旁展示“来源原页”。"""
+    assert user.id is not None
+    resource = service.get_owned_resource(session, resource_id, user.id)
+    path = service.page_preview_path(resource, page)
+    return FileResponse(
+        path,
+        media_type="image/png",
+        filename=f"{resource.title or resource.filename or 'page'}-第{page}页.png",
+        content_disposition_type="inline",
+        headers={"Cache-Control": "private, max-age=3600"},
     )
 
 
