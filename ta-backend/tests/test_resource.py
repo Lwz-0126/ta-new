@@ -476,66 +476,6 @@ def test_resource_search_and_pagination(client, auth):
     ).json()[0]["title"] == "Beta 讲义"
 
 
-def test_pdf_page_preview_renders_and_checks_owner(client, auth):
-    headers = auth()
-    body = upload(
-        client, headers, "preview.pdf", _make_pdf(["第一页", "第二页"]), "PDF 预览"
-    ).json()
-    wait_ready(client, headers, body["id"])
-
-    response = client.get(f"/resources/{body['id']}/pages/1", headers=headers)
-    assert response.status_code == 200, response.text
-    assert response.headers["content-type"] == "image/png"
-    assert response.content.startswith(b"\x89PNG")
-
-    # 页码越界 -> 404；换一个用户看不到这份资料，更拿不到预览
-    assert client.get(f"/resources/{body['id']}/pages/99", headers=headers).status_code == 404
-    other = auth("other-user")
-    denied = client.get(f"/resources/{body['id']}/pages/1", headers=other)
-    assert denied.status_code == 400
-    assert denied.json()["code"] == "RESOURCE_NOT_FOUND"
-
-
-def test_pptx_page_preview_uses_page_exporter(client, auth, monkeypatch):
-    from io import BytesIO
-
-    from PIL import Image
-    from pptx import Presentation
-
-    from modules.resource import preview as preview_module
-
-    prs = Presentation()
-    prs.slides.add_slide(prs.slide_layouts[6])
-    buffer = BytesIO()
-    prs.save(buffer)
-
-    def fake_export(source, out_dir):
-        out_dir.mkdir(parents=True, exist_ok=True)
-        Image.new("RGB", (4, 4), "white").save(out_dir / "slide-0001.png")
-
-    monkeypatch.setattr(preview_module, "_run_powerpoint_export", fake_export)
-
-    headers = auth()
-    body = upload(client, headers, "preview.pptx", buffer.getvalue(), "PPTX 预览").json()
-    wait_ready(client, headers, body["id"])
-
-    response = client.get(f"/resources/{body['id']}/pages/1", headers=headers)
-    assert response.status_code == 200, response.text
-    assert response.content.startswith(b"\x89PNG")
-    # 只有 1 页，请求第 2 页应该 404 而不是启动导出
-    assert client.get(f"/resources/{body['id']}/pages/2", headers=headers).status_code == 404
-
-
-def test_page_preview_rejects_unsupported_file_type(client, auth):
-    headers = auth()
-    body = upload(client, headers, "note.md", b"## x\n\ntext", "不可预览").json()
-    wait_ready(client, headers, body["id"])
-
-    response = client.get(f"/resources/{body['id']}/pages/1", headers=headers)
-    assert response.status_code == 400
-    assert response.json()["code"] == "PAGE_PREVIEW_UNAVAILABLE"
-
-
 def test_smartart_text_is_extracted_from_diagram_data():
     from modules.resource.parsers import _smartart_lines
 

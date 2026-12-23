@@ -106,7 +106,6 @@ scripts/                 开发期工具脚本，应用运行时不导入
 | GET | `/resources/{id}` | 资料详情：解析片段（页码 / 时间轴） |
 | PUT | `/resources/{id}/file` | 替换文件：保留资料 id / 引用，清空旧解析结果并重新解析 |
 | GET | `/resources/{id}/file` | 读取原始文件（需登录态；前端用来预览 / 下载原件） |
-| GET | `/resources/{id}/pages/{page}` | 把 PDF / PPTX 第 N 页渲染成 PNG（知识点旁“来源原页”预览，按需缓存） |
 | PATCH | `/resources/{id}/fragments/{fid}` | 人工修正片段（定位 / 文字 / 体裁） |
 | GET | `/resources/{id}/content` | 解析出的完整 Markdown（给 Agent） |
 | DELETE | `/resources/{id}` | 删除资料（仍被引用时返回 `RESOURCE_IN_USE`） |
@@ -180,10 +179,6 @@ DeepSeek 兼容 Responses API，但跨响应不认上一轮的 `function_call_ou
   读取时按 `## ` 切成片段（`locator` 就是页码或时间轴）。
 - **支持格式**：`.md` `.txt` `.pdf` `.pptx` `.srt` `.vtt`；`.mp4` / `.mov` 等视频只收文件不解析
   （转写归 speech 模块），状态停在 `imported`。
-- **来源原页预览**：`GET /resources/{id}/pages/{page}` 按需渲染页面并缓存到 `storage/previews`
-  （已加入 `.gitignore`）；PDF 用 `pypdfium2`，PPTX 需要 Windows + 本机 Microsoft PowerPoint（COM 导出）。
-  没有 PowerPoint 时 PDF 预览不受影响，PPTX 前端显示“无法预览”，仍可查看/下载原件；
-  如果 PowerPoint 本身打不开该 PPTX，预览也会失败，需要先修复/另存。
 - **课程知识树**：`KnowledgeNode.parent_id` 自引用；没有子节点的节点是「单元」，有子节点的是「章 / 节」。
   先修关系存在 `prerequisites`（逗号分隔的节点 id），后继由全量节点反查得到。
 

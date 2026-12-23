@@ -129,8 +129,6 @@ class ResourceRef(BaseModel):
     resource_id: IdStr
     title: str
     type: ResourceType
-    filename: str = ""
-    file_ext: str = ""
     locator: str | None = None
 
 

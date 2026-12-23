@@ -3,18 +3,15 @@ import { computed, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
 import KnowledgeTree from "@/components/knowledge/KnowledgeTree.vue";
-import SourcePages from "@/components/knowledge/SourcePages.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import ErrorBanner from "@/components/ui/ErrorBanner.vue";
 import MarkdownContent from "@/components/ui/MarkdownContent.vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
 import StatusBadge from "@/components/ui/StatusBadge.vue";
-import { demoMode } from "@/config.ts";
 import { useCoursesStore } from "@/stores/courses.ts";
 import { useProgressStore } from "@/stores/progress.ts";
 import type { UnitStatus } from "@/types/index.ts";
 import { courseStatusBadge, unitStatusBadge } from "@/utils/labels.ts";
-import { buildSourcePreviewGroups } from "@/utils/sourcePreview.ts";
 
 const route = useRoute();
 const router = useRouter();
@@ -31,11 +28,6 @@ const statuses = computed<Record<string, UnitStatus>>(() =>
 
 const unitStatus = computed(() => (unit.value ? statuses.value[unit.value.id] : undefined));
 const titleById = computed(() => new Map(courses.units.map((item) => [item.id, item.title])));
-const hasSourcePreviews = computed(
-  () =>
-    !demoMode &&
-    buildSourcePreviewGroups(unit.value?.resources ?? []).length > 0,
-);
 
 function titleOf(id: string): string {
   return titleById.value.get(id) ?? id;
@@ -152,22 +144,8 @@ watch(
           <StatusBadge :badge="unitStatusBadge(unitStatus, 'mastery')" />
         </header>
 
-        <div
-          class="py-5"
-          :class="
-            hasSourcePreviews
-              ? 'grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(280px,360px)]'
-              : ''
-          "
-        >
-          <div>
-            <MarkdownContent :content="unit.content_md" />
-          </div>
-          <SourcePages
-            v-if="hasSourcePreviews"
-            :resources="unit.resources"
-            class="xl:sticky xl:top-20 xl:self-start"
-          />
+        <div class="py-5">
+          <MarkdownContent :content="unit.content_md" />
         </div>
 
         <div
