@@ -407,9 +407,18 @@ def publish_course(session: Session, course_id: int, owner_id: int) -> Course:
     nodes = list_nodes(session, course_id)
     if not nodes:
         raise CourseNotReady("课程还没有任何知识点，不能发布")
-    pending = [node for node in nodes if node.review_status != ReviewStatus.APPROVED.value]
+    # 章 / 节只是分组，不参与人工确认；只检查叶子知识点。
+    parent_ids = {node.parent_id for node in nodes if node.parent_id is not None}
+    leaves = [node for node in nodes if node.id not in parent_ids]
+    pending = [node for node in leaves if node.review_status != ReviewStatus.APPROVED.value]
     if pending:
-        raise CourseNotReady(f"还有 {len(pending)} 条知识未确认，确认完再发布")
+        raise CourseNotReady(f"还有 {len(pending)} 条知识点未确认，确认完再发布")
+
+    # 发布时把分组节点自动标记为已确认，保证学生 / Agent 视角能看到完整章节骨架。
+    for node in nodes:
+        if node.id in parent_ids:
+            node.review_status = ReviewStatus.APPROVED.value
+            session.add(node)
 
     course.status = CourseStatus.PUBLISHED.value
     session.add(course)

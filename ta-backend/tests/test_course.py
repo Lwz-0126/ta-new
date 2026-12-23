@@ -102,8 +102,8 @@ def test_knowledge_markdown_shows_review_progress(client, auth):
     assert markdown.status_code == 200
     assert "text/markdown" in markdown.headers["content-type"]
     assert "<details>" in markdown.text
-    # 章节也参与审阅统计：1 章 + 2 单元 = 3 个节点
-    assert "0/3" in markdown.text
+    # 章节只是分组，审阅进度只统计 2 个叶子知识点
+    assert "0/2" in markdown.text
 
     client.patch(
         f"/courses/{course_id}/nodes/{first['id']}/review",
@@ -114,7 +114,7 @@ def test_knowledge_markdown_shows_review_progress(client, auth):
     updated = client.get(
         f"/courses/{course_id}/knowledge.md", headers=headers, params=ADMIN
     )
-    assert "1/3" in updated.text
+    assert "1/2" in updated.text
     assert "[approved]" in updated.text
 
 
@@ -308,6 +308,30 @@ def test_publish_requires_all_approved(client, auth):
     published = client.post(f"/courses/{course_id}/publish", headers=headers)
     assert published.status_code == 200
     assert published.json()["status"] == "published"
+
+
+def test_publish_only_requires_leaf_units_and_auto_approves_chapters(client, auth):
+    headers = auth()
+    course_id = create_course(client, headers)
+    chapter = create_node(client, headers, course_id, title="第 1 章")
+    unit = create_node(
+        client, headers, course_id, title="数组", parent_id=chapter["id"]
+    )
+
+    # 章节仍是待确认，但只确认叶子知识点就可以发布
+    client.patch(
+        f"/courses/{course_id}/nodes/{unit['id']}/review",
+        headers=headers,
+        json={"review_status": "approved"},
+    )
+    published = client.post(f"/courses/{course_id}/publish", headers=headers)
+    assert published.status_code == 200, published.text
+
+    outline = client.get(
+        f"/courses/{course_id}/outline", headers=headers, params=ADMIN
+    ).json()
+    assert outline[0]["review_status"] == "approved"
+    assert outline[0]["children"][0]["review_status"] == "approved"
 
 
 def test_other_user_cannot_delete_course(client, auth):

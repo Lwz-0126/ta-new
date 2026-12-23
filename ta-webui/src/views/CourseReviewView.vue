@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
+import ReviewTree from "@/components/knowledge/ReviewTree.vue";
 import AppModal from "@/components/ui/AppModal.vue";
 import ErrorBanner from "@/components/ui/ErrorBanner.vue";
 import MarkdownContent from "@/components/ui/MarkdownContent.vue";
@@ -472,28 +473,16 @@ function exportMarkdown(): void {
 
     <div v-else class="grid gap-4 lg:grid-cols-[320px_1fr]">
       <aside class="rounded-2xl border border-slate-200 bg-white p-3">
-        <p v-if="!flat.length" class="px-2 py-6 text-center text-xs text-slate-400">
+        <p v-if="!admin.outline.length" class="px-2 py-6 text-center text-xs text-slate-400">
           还没有节点，点右上角「新建章 / 知识点」或「从资料生成草稿」。
         </p>
 
-        <div v-else class="space-y-1">
-          <button
-            v-for="row in flat"
-            :key="row.node.id"
-            type="button"
-            class="flex w-full items-center gap-2 rounded-md py-1.5 pr-2 text-left text-xs transition"
-            :style="{ paddingLeft: `${8 + row.depth * 14}px` }"
-            :class="
-              admin.selected?.id === row.node.id
-                ? 'bg-slate-100 font-medium text-slate-900'
-                : 'text-slate-600 hover:bg-slate-50'
-            "
-            @click="select(row.node)"
-          >
-            <span class="min-w-0 flex-1 truncate">{{ row.node.title }}</span>
-            <StatusBadge :badge="reviewStatusBadge(row.node.review_status)" />
-          </button>
-        </div>
+        <ReviewTree
+          v-else
+          :nodes="admin.outline"
+          :active-id="admin.selected?.id ?? null"
+          @select="select"
+        />
       </aside>
 
       <section class="space-y-4">

@@ -48,13 +48,20 @@ function findNode(nodes: NodeSummary[], nodeId: string): NodeSummary | null {
 }
 
 function countNodes(nodes: NodeSummary[]): number {
-  return nodes.reduce((total, node) => total + 1 + countNodes(node.children), 0);
+  // 章节只是分组，不参与“已确认 / 总数”的审阅进度；只统计叶子知识点。
+  return nodes.reduce(
+    (total, node) =>
+      total + (node.children.length === 0 ? 1 : countNodes(node.children)),
+    0,
+  );
 }
 
 function countApproved(nodes: NodeSummary[]): number {
   return nodes.reduce(
     (total, node) =>
-      total + (node.review_status === "approved" ? 1 : 0) + countApproved(node.children),
+      total +
+      (node.children.length === 0 && node.review_status === "approved" ? 1 : 0) +
+      countApproved(node.children),
     0,
   );
 }
@@ -62,6 +69,19 @@ function countApproved(nodes: NodeSummary[]): number {
 /** 大纲里没有 kind：没有子节点的就是可审阅的知识单元。 */
 export function isUnitNode(node: NodeSummary): boolean {
   return node.children.length === 0;
+}
+
+function firstLeaf(nodes: NodeSummary[]): NodeSummary | null {
+  for (const node of nodes) {
+    if (node.children.length === 0) {
+      return node;
+    }
+    const found = firstLeaf(node.children);
+    if (found !== null) {
+      return found;
+    }
+  }
+  return null;
 }
 
 export const useCourseAdminStore = defineStore("courseAdmin", () => {
@@ -103,7 +123,7 @@ export const useCourseAdminStore = defineStore("courseAdmin", () => {
       resources.value = items;
       courseResources.value = linked;
 
-      const first = nodes[0] ?? null;
+      const first = firstLeaf(nodes);
       selected.value = first;
       unit.value = null;
       if (first !== null) {
@@ -189,11 +209,11 @@ export const useCourseAdminStore = defineStore("courseAdmin", () => {
     outline.value = await getOutline(courseId, true);
     if (selected.value !== null) {
       const fresh = findNode(outline.value, selected.value.id);
-      selected.value = fresh;
-      if (fresh !== null) {
-        await loadUnit(courseId, fresh.id);
-      } else {
-        unit.value = null;
+      selected.value =
+        fresh !== null && isUnitNode(fresh) ? fresh : firstLeaf(outline.value);
+      unit.value = null;
+      if (selected.value !== null) {
+        await loadUnit(courseId, selected.value.id);
       }
     }
   }
@@ -225,7 +245,7 @@ export const useCourseAdminStore = defineStore("courseAdmin", () => {
       const wasSelected = selected.value?.id === nodeId;
       outline.value = await getOutline(courseId, true);
       if (wasSelected) {
-        selected.value = outline.value[0] ?? null;
+        selected.value = firstLeaf(outline.value);
         unit.value = null;
         if (selected.value !== null) {
           await loadUnit(courseId, selected.value.id);
@@ -263,9 +283,9 @@ export const useCourseAdminStore = defineStore("courseAdmin", () => {
     try {
       await generateCourse(courseId, resourceId);
       outline.value = await getOutline(courseId, true);
-      selected.value = outline.value[0] ?? null;
+      selected.value = firstLeaf(outline.value);
       unit.value = null;
-      if (selected.value !== null && isUnitNode(selected.value)) {
+      if (selected.value !== null) {
         await loadUnit(courseId, selected.value.id);
       }
       return true;

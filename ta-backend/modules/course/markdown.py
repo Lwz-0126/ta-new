@@ -55,15 +55,17 @@ def render_review_markdown(
     resource_count: int,
 ) -> str:
     grouped = _group(nodes)
+    parent_ids = {node.parent_id for node in nodes if node.parent_id is not None}
+    leaves = [node for node in nodes if node.id not in parent_ids]
     approved = sum(
-        1 for node in nodes if node.review_status == ReviewStatus.APPROVED.value
+        1 for node in leaves if node.review_status == ReviewStatus.APPROVED.value
     )
     chapters = grouped.get(None, [])
 
     lines: list[str] = [
         f"# {course.title}",
         "",
-        f"> 审阅进度：`{approved}/{len(nodes)}` 已确认 · 关联资料：{resource_count} 份",
+        f"> 审阅进度：`{approved}/{len(leaves)}` 已确认 · 关联资料：{resource_count} 份",
         "",
         "## 课程总览（L1）",
         "",
