@@ -116,6 +116,18 @@ export async function getResourceFile(resourceId: string): Promise<Blob> {
   return requestBlob(`/resources/${resourceId}/file`);
 }
 
+/** 取 PDF / PPTX 的某一页预览图（后端按需渲染，首次打开 PPTX 可能较慢）。 */
+export async function getResourcePage(
+  resourceId: string,
+  page: number,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  return requestBlob(`/resources/${resourceId}/pages/${page}`, {
+    signal,
+    timeoutMs: 200_000,
+  });
+}
+
 /** 替换文件：保留资料 id 和课程引用，重新解析。 */
 export async function replaceResourceFile(
   resourceId: string,

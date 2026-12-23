@@ -135,6 +135,8 @@ export interface ResourceRef {
   resource_id: string;
   title: string;
   type: ResourceType;
+  filename?: string;
+  file_ext?: string;
   locator?: string | null;
 }
 

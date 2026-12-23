@@ -2,14 +2,17 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
+import SourcePages from "@/components/knowledge/SourcePages.vue";
 import AppModal from "@/components/ui/AppModal.vue";
 import ErrorBanner from "@/components/ui/ErrorBanner.vue";
 import MarkdownContent from "@/components/ui/MarkdownContent.vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
 import StatusBadge from "@/components/ui/StatusBadge.vue";
+import { demoMode } from "@/config.ts";
 import { isUnitNode, useCourseAdminStore } from "@/stores/courseAdmin.ts";
 import type { NodeCreate, NodeSummary, NodeUpdate } from "@/types/index.ts";
 import { courseStatusBadge, reviewStatusBadge } from "@/utils/labels.ts";
+import { buildSourcePreviewGroups } from "@/utils/sourcePreview.ts";
 
 const route = useRoute();
 const router = useRouter();
@@ -116,6 +119,11 @@ const selectedPrerequisiteTitles = computed(() =>
 );
 const selectedSuccessorTitles = computed(() =>
   (admin.unit?.successors ?? []).map((id) => titleById.value.get(id) ?? id),
+);
+const hasSourcePreviews = computed(
+  () =>
+    !demoMode &&
+    buildSourcePreviewGroups(admin.unit?.resources ?? []).length > 0,
 );
 
 let pollTimer: number | null = null;
@@ -571,10 +579,24 @@ function exportMarkdown(): void {
               </div>
             </div>
 
-            <div>
-              <p class="mb-1.5 text-[11px] font-medium text-slate-400">正文</p>
-              <MarkdownContent v-if="admin.unit?.content_md" :content="admin.unit.content_md" />
-              <p v-else class="text-sm text-slate-400">（这个节点还没有正文）</p>
+            <div
+              class="grid gap-5"
+              :class="
+                hasSourcePreviews
+                  ? 'xl:grid-cols-[minmax(0,1fr)_minmax(260px,340px)]'
+                  : ''
+              "
+            >
+              <div>
+                <p class="mb-1.5 text-[11px] font-medium text-slate-400">正文</p>
+                <MarkdownContent v-if="admin.unit?.content_md" :content="admin.unit.content_md" />
+                <p v-else class="text-sm text-slate-400">（这个节点还没有正文）</p>
+              </div>
+              <SourcePages
+                v-if="hasSourcePreviews"
+                :resources="admin.unit?.resources ?? []"
+                class="xl:sticky xl:top-20 xl:self-start"
+              />
             </div>
 
             <div v-if="admin.unit">
