@@ -13,6 +13,7 @@ import { useAgentStore } from "@/stores/agent.ts";
 import { useChatStore } from "@/stores/chat.ts";
 import { useCoursesStore } from "@/stores/courses.ts";
 import { useToastStore } from "@/stores/toast.ts";
+import { useVoiceStore } from "@/stores/voice.ts";
 import type { ChatMessage as ChatMessageType } from "@/types/index.ts";
 
 const route = useRoute();
@@ -21,6 +22,7 @@ const chat = useChatStore();
 const courses = useCoursesStore();
 const agent = useAgentStore();
 const toast = useToastStore();
+const voice = useVoiceStore();
 
 const draft = ref("");
 const messageList = ref<HTMLElement | null>(null);
@@ -42,8 +44,8 @@ const selectedModel = computed(() => {
     : (agent.models[0]?.id ?? "");
 });
 
-const currentSession = computed(() =>
-  chat.sessions.find((item) => item.id === chat.sessionId) ?? null,
+const currentSession = computed(
+  () => chat.sessions.find((item) => item.id === chat.sessionId) ?? null,
 );
 
 const suggestions = computed(() => [
@@ -190,6 +192,8 @@ watch(ttsError, (value) => {
 });
 
 onMounted(async () => {
+  // 音色列表只用于显示当前朗读音色名，不阻塞对话初始化
+  void voice.load();
   await courses.loadCourses();
 
   const queryCourse = typeof route.query.course === "string" ? route.query.course : undefined;
@@ -282,9 +286,7 @@ onMounted(async () => {
         </div>
       </div>
 
-      <div
-        class="mx-auto flex w-full max-w-[880px] flex-wrap items-center gap-2 px-5 pb-2 sm:px-8"
-      >
+      <div class="mx-auto flex w-full max-w-[880px] flex-wrap items-center gap-2 px-5 pb-2 sm:px-8">
         <template v-if="agentBackendMode">
           <span class="text-[11px] text-slate-400">历史会话</span>
           <select
@@ -367,6 +369,7 @@ onMounted(async () => {
           :message="message"
           :playing="playingId === message.id"
           :loading="loadingId === message.id"
+          :voice-label="voice.currentVoiceLabel"
           @speak="onSpeak"
         />
 

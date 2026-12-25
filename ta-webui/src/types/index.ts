@@ -226,8 +226,46 @@ export interface PromptInfo {
   description: string;
 }
 
+export type SpeechFormat = "wav" | "mp3" | "opus" | "pcm";
+
+export interface TranscriptSegment {
+  start: number;
+  end: number;
+  text: string;
+}
+
 export interface Transcript {
   text: string;
+  language?: string | null;
+  duration?: number | null;
+  segments?: TranscriptSegment[];
+}
+
+export interface ServiceHealth {
+  ok: boolean;
+  detail: string;
+}
+
+export interface SpeechHealth {
+  tts: ServiceHealth;
+  asr: ServiceHealth;
+}
+
+/** 已注册的参考音色（对应后端 GET /speech/voices） */
+export interface VoiceInfo {
+  id: string;
+  is_default: boolean;
+  /** 默认音色 / 内置音色：不允许删除 */
+  protected: boolean;
+}
+
+export interface VoiceList {
+  voices: VoiceInfo[];
+  default_id?: string | null;
+}
+
+export interface VoiceDeleted {
+  deleted: boolean;
 }
 
 /* ── 课程管理 / 审阅（对应后端 course module 的写接口） ─────────────── */

@@ -78,6 +78,48 @@ class Settings(BaseSettings):
     search_provider: str = "tavily"
     search_api_key: str | None = None
 
+    # ── 语音服务（云端 Fish Speech + faster-whisper，经本机 SSH 隧道访问）──
+    # 本地模型和云端接口形状一致，换机器只改这两个地址。
+    speech_tts_url: str = "http://127.0.0.1:25770"
+    speech_asr_url: str = "http://127.0.0.1:25051"
+
+    # 固定参考音色：远端 /v1/references 注册过的 reference_id。留空则每次随机采样，
+    # 音色会不稳定（同一段文本每次都不一样，长文本切段后前后音色也会不同）。
+    speech_tts_reference_id: str = ""
+    # 采样种子：配合参考音色让每次 / 每段合成更稳定（远端不传则每次随机）。
+    speech_tts_seed: int = 42
+    # 内置音色（受保护、不能通过音色管理接口删除），多个用逗号分隔；
+    # 默认音色本身始终受保护，不用在这里重复写。
+    speech_protected_voices: str = "xiaojiao"
+
+    # 单次请求上限（秒）：长文本合成会到几十秒，别按普通接口的 5 秒设
+    speech_timeout_seconds: float = 120.0
+
+    @property
+    def speech_protected_voice_ids(self) -> set[str]:
+        """解析受保护音色：内置音色 + 当前默认音色。"""
+        ids = {item.strip() for item in self.speech_protected_voices.split(",")}
+        default_id = self.speech_tts_reference_id.strip()
+        if default_id:
+            ids.add(default_id)
+        ids.discard("")
+        return ids
+
+    # ── CORS（前端独立部署 / 直连后端时需要）─────────────────────────────
+    # 逗号分隔的来源列表；dev 默认只放行 ta-webui 的 5173。
+    # 生产环境填真实前端域名，例如 https://ta.example.com。
+    # 填 "*" 会自动关闭 allow_credentials（浏览器不允许两者共存）。
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+
+    @property
+    def cors_allow_credentials(self) -> bool:
+        # 浏览器规范：allow_origins=["*"] 与 credentials=true 不能同时生效
+        return "*" not in self.cors_origin_list
+
     @property
     def available_models(self) -> list[str]:
         """解析模型白名单：去重、去空，保证默认模型始终在列表里。"""

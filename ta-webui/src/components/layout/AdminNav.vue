@@ -10,6 +10,7 @@ const items = [
   { label: "资源库", path: "/admin/resources", exact: false },
   { label: "课程", path: "/admin/courses", exact: false },
   { label: "智能体", path: "/admin/agent", exact: false },
+  { label: "音色", path: "/admin/voices", exact: false },
 ];
 </script>
 

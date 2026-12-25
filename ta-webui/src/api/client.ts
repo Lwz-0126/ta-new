@@ -104,10 +104,7 @@ async function fetchResponse(path: string, options: RawOptions): Promise<Respons
       throw new ApiError(0, "请求已取消");
     }
     const timedOut = error instanceof DOMException && error.name === "TimeoutError";
-    throw new ApiError(
-      0,
-      timedOut ? "请求超时，请稍后重试" : "无法连接到 API，确认后端服务已启动",
-    );
+    throw new ApiError(0, timedOut ? "请求超时，请稍后重试" : "无法连接到 API，确认后端服务已启动");
   } finally {
     cleanup();
   }
@@ -171,11 +168,53 @@ export async function requestBlob(path: string, options: RequestOptions = {}): P
   return response.blob();
 }
 
+/**
+ * 发起流式请求并返回原始 Response（不解析成 JSON / blob），由调用方逐块读 body。
+ * 与 streamSse 一样用 fetch + ReadableStream，既能带 Bearer Token，也走统一错误解析；
+ * 流没有固定总超时，生命周期由调用方的 AbortSignal 控制。
+ */
+export async function requestStream(path: string, options: RequestOptions = {}): Promise<Response> {
+  const hadAuth = authToken !== null && authToken.length > 0;
+
+  let response: Response;
+  try {
+    response = await fetch(`${apiBaseUrl}${path}`, {
+      method: options.method ?? "POST",
+      headers: {
+        Accept: "audio/wav, application/json",
+        ...authHeaders(),
+        ...(options.body === undefined ? {} : { "Content-Type": "application/json" }),
+      },
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      signal: options.signal,
+    });
+  } catch {
+    if (options.signal?.aborted) {
+      throw new ApiError(0, "请求已取消");
+    }
+    throw new ApiError(0, "无法连接到 API，确认后端服务已启动");
+  }
+
+  if (!response.ok) {
+    const body: unknown = await response.json().catch(() => undefined);
+    const { message, fields, code } = readError(body, response.status);
+    if (response.status === 401 && hadAuth) {
+      unauthorizedHandler?.();
+    }
+    throw new ApiError(response.status, message, fields, code);
+  }
+
+  if (response.body === null) {
+    throw new ApiError(0, "无法读取流式响应");
+  }
+
+  return response;
+}
+
 export interface SseEvent {
   event: string;
   data: string;
 }
-
 export interface StreamOptions {
   body?: unknown;
   signal?: AbortSignal;

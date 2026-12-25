@@ -4,9 +4,11 @@ import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlmodel import Session
 
+from core.config import settings
 from core.database import SessionDep, enging, init_db
 from core.errors import install_error_handlers
 from core.llm import client
@@ -16,6 +18,7 @@ from modules.course import service as course_service
 from modules.course.router import router as course_router
 from modules.resource import service as resource_service
 from modules.resource.router import router as resource_router
+from modules.speech.router import router as speech_router
 
 _started_at = time.monotonic()
 
@@ -35,11 +38,24 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origin_list,
+    # 走 Bearer token 的接口需要 credentials；填 "*" 时上面会自动置 False
+    allow_credentials=settings.cors_allow_credentials,
+    allow_methods=["*"],
+    # 必须放行 Authorization / Content-Type，否则带 token 的 POST 会被预检拦掉
+    allow_headers=["*"],
+    # 前端要读音频文件名（/speech/tts 回了 Content-Disposition），不放行就读不到
+    expose_headers=["Content-Disposition"],
+    max_age=600,
+)
 install_error_handlers(app)  # 统一错误格式 {code, detail}
 app.include_router(auth_router)
 app.include_router(agent_router)
 app.include_router(resource_router)
 app.include_router(course_router)
+app.include_router(speech_router)
 
 
 @app.get("/health", tags=["system"])

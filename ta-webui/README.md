@@ -18,6 +18,7 @@ pnpm dev        # 默认监听 http://localhost:5173，/api 代理到 127.0.0.1:
 | `/admin` | 管理控制台 | 服务状态与管理入口 |
 | `/admin/resources` | 资源库 | 资料上传、解析状态与切片详情 |
 | `/admin/agent` | 智能体 | 工具与提示词版本管理 |
+| `/admin/voices` | 音色管理 | 查看 / 试听 / 上传（或现场录制）/ 切换 / 删除自定义音色 |
 | `/login` | 登录 / 注册 | 接入 FastAPI 认证，使用用户名和密码 |
 | `/system` | 系统状态 | `/health` 与 `/ready` 状态探针 |
 
@@ -91,9 +92,13 @@ pnpm dev
 ## 对话与语音
 
 - 对话使用 `/api/agent/sessions` 与 `/api/agent/sessions/{id}/messages`。
-- 录音通过 `MediaRecorder` 请求 `/api/speech/stt`，演示模式使用浏览器 `SpeechRecognition`。
-- 朗读请求 `/api/speech/tts` 获取音频，演示模式使用 `speechSynthesis`。
-- 消息始终显示文字，语音作为增强能力；后端语音接口尚未实现时，界面会展示真实错误提示。
+- 录音：`MediaRecorder` 录制后在浏览器转成 16k 单声道 WAV → `POST /api/speech/transcribe`（multipart 字段 `file`）；演示模式使用浏览器 `SpeechRecognition`。
+- 朗读：`POST /api/speech/tts/stream`（JSON `{ text, format, reference_id }`）流式返回音频分片，由 WebAudio 边收边播；演示模式使用 `speechSynthesis`。
+- 音色：`useVoiceStore` 从 `GET /api/speech/voices` 拉取已注册音色，本地用 `localStorage["ta.voiceId"]` 记住当前选择；对话消息卡片显示 `1.0x · 音色名`。选中音色若在服务端已不存在（合成返回 `SPEECH_VOICE_NOT_FOUND`），自动回退到默认音色。
+- 音色管理页 `/admin/voices`：上传自定义音色（名称 `^[A-Za-z0-9_-]{1,40}$`、逐字文本、选择 WAV 或现场录制最长 30 秒并自动转 16k 单声道），创建后自动设为当前音色；默认 / 内置音色受保护不可删除。
+- 语音接口需要登录（Bearer token），`/api/speech/health` 免登录，用于判断远端 TTS/ASR 是否可用；远端不可用时朗读 / 识别自动降级到浏览器能力。
+- 长文本合成较慢：后端按 120 字一段串行合成，前端对 TTS 请求设置了 15 分钟超时。
+- 消息始终显示文字，语音作为增强能力。
 
 ## 命令
 

@@ -13,6 +13,7 @@ const ResourceAdminView = () => import("../views/ResourceAdminView.vue");
 const CourseAdminView = () => import("../views/CourseAdminView.vue");
 const CourseReviewView = () => import("../views/CourseReviewView.vue");
 const AgentAdminView = () => import("../views/AgentAdminView.vue");
+const VoiceAdminView = () => import("../views/VoiceAdminView.vue");
 const SystemView = () => import("../views/SystemView.vue");
 const NotFoundView = () => import("../views/NotFoundView.vue");
 
@@ -81,6 +82,12 @@ const routes: RouteRecordRaw[] = [
     name: "admin-agent",
     component: AgentAdminView,
     meta: { title: "智能体", requiresAdmin: true },
+  },
+  {
+    path: "/admin/voices",
+    name: "admin-voices",
+    component: VoiceAdminView,
+    meta: { title: "音色", requiresAdmin: true },
   },
   {
     path: "/login",

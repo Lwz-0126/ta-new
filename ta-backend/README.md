@@ -42,6 +42,12 @@ dev
 | `SECRET_KEY` | JWT 签名密钥，泄露将导致登录态可被伪造 | **必填**，生产环境务必使用随机长串 |
 | `ALGORITHM` | JWT 签名算法 | `HS256` |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | Token 有效期，单位为分钟 | `1440` |
+| `SPEECH_TTS_URL` | 语音合成服务地址（经本机 SSH 隧道到云端 GPU 容器） | `http://127.0.0.1:25770` |
+| `SPEECH_ASR_URL` | 语音转写服务地址（经本机 SSH 隧道到云端 GPU 容器） | `http://127.0.0.1:25051` |
+| `SPEECH_TIMEOUT_SECONDS` | 单次语音请求超时（秒） | `120` |
+| `SPEECH_TTS_REFERENCE_ID` | 默认参考音色 id（留空则用远端模型默认音色）；本地 `.env` 现为 `xiaojiao` | 空 |
+| `SPEECH_TTS_SEED` | 合成随机种子，固定后同一文本输出更稳定 | `42` |
+| `SPEECH_PROTECTED_VOICES` | 受保护音色 id（逗号分隔，禁止通过接口删除）；默认音色会自动加入 | `xiaojiao` |
 | `OPENAI_API_KEY` | 模型 API 密钥（OpenAI / DeepSeek 等），供智能体模块调用大模型 | **必填** |
 | `OPENAI_MODEL` | 默认模型名 | `gpt-4.1` |
 | `GENERATION_MODEL` | 知识树生成专用模型；留空沿用 `OPENAI_MODEL`（DeepSeek 用 `deepseek-flash`，即 V4.1 Flash，当前强于 V4 Pro） | 空 |
@@ -90,6 +96,13 @@ scripts/                 开发期工具脚本，应用运行时不导入
 | POST | `/auth/register` | 用户注册 |
 | POST | `/auth/login` | 用户登录，返回 `access_token` |
 | GET | `/auth/me` | 获取当前用户信息，需携带 `Authorization: Bearer <token>` |
+| GET | `/speech/health` | 远端 TTS / ASR 连通性，不需要登录 |
+| POST | `/speech/tts` | 文本转语音，返回音频二进制（`format` 可选 wav/mp3/opus/pcm，`reference_id` 可选），需登录 |
+| POST | `/speech/tts/stream` | 流式文本转语音（SSE 返回音频分片，请求体同上），需登录 |
+| POST | `/speech/transcribe` | multipart `file` 上传音频，返回 `text` + 分段，需登录 |
+| GET | `/speech/voices` | 已注册音色列表 `{voices: [{id, is_default, protected}], default_id}`，默认音色排第一，需登录 |
+| POST | `/speech/voices` | 注册自定义音色（multipart：`id` + `text` + `file`），音频 3–30 秒 WAV，文本须与录音逐字一致，需登录 |
+| DELETE | `/speech/voices/{voice_id}` | 删除自定义音色；默认 / 受保护音色返回 `SPEECH_VOICE_PROTECTED`，需登录 |
 | POST | `/agent/sessions` | 新建教学会话（可指定 `course_id` / `model`），返回会话 id |
 | GET | `/agent/sessions` | 当前用户的会话列表（标题、模型、更新时间） |
 | PATCH | `/agent/sessions/{id}` | 更新会话标题和/或模型 |
@@ -135,6 +148,10 @@ scripts/                 开发期工具脚本，应用运行时不导入
 > **审核闸门**：课程建好后一律是 `draft`；发布后所有修改（节点、审阅、绑定、改课程信息）都会返回 `COURSE_PUBLISHED`，必须先 `POST /courses/{id}/unpublish`。默认读接口只返回已发布课程 + 已确认节点（学生 / Agent 视角），管理端 / 审阅端显式带 `include_drafts=true`。服务启动时会把上次中断的 `parsing` / 「生成中」任务标记为失败并写明原因，前端可重试。
 
 成功响应一律返回 200；业务错误由全局处理器统一转为 `{code, detail}`，HTTP 层不编写 `try/except`。
+
+语音接口转发到云端模型服务（Fish Speech S2-Pro、faster-whisper large-v3-turbo），接口形状和本地一致，换机器改 `SPEECH_*_URL` 即可。本地需先运行 `speech-stack/_deploy/cpu_tunnel.py`（当前默认 SSH 端口 25560）把 `127.0.0.1:25051/25770` 转发进容器。合成前会做符号/百分比预处理并按 120 字切段串行合成，转写结果会做繁→简兜底。
+
+**音色管理**：`/speech/voices` 封装云端 `/v1/references/{list,add,delete}`。注册要求：id 满足 `^[A-Za-z0-9_-]{1,40}$`；WAV 时长 3–30 秒（建议 10–30 秒单人干净录音）；逐字文本与录音一字不差（含标点，≤500 字）；音频 ≤8MB。合成时代理会先校验 `reference_id` 是否存在，未知音色直接返回 404 `SPEECH_VOICE_NOT_FOUND`（列表查询失败时放行，不阻断合成）。错误码：`SPEECH_VOICE_INVALID`(400) / `SPEECH_VOICE_EXISTS`(409) / `SPEECH_VOICE_NOT_FOUND`(404) / `SPEECH_VOICE_PROTECTED`(400)。列表接口带 15 秒内存缓存，增删后自动失效。
 
 ### Agent 模块要点
 

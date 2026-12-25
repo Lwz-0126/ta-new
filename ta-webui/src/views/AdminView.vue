@@ -127,6 +127,12 @@ onMounted(() => {
             智能体
           </RouterLink>
           <RouterLink
+            to="/admin/voices"
+            class="rounded-md border border-slate-200 px-3 py-1.5 text-xs text-slate-600 transition hover:border-slate-300"
+          >
+            音色管理
+          </RouterLink>
+          <RouterLink
             to="/system"
             class="rounded-md border border-slate-200 px-3 py-1.5 text-xs text-slate-600 transition hover:border-slate-300"
           >

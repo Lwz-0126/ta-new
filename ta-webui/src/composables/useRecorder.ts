@@ -1,9 +1,21 @@
 import { onBeforeUnmount, ref } from "vue";
 
-import { speechProvider, transcribe } from "@/api/speech.ts";
-import { errorMessage } from "@/utils/errors.ts";
+import {
+  isSpeechUnavailable,
+  markSpeechUnavailable,
+  speechHealth,
+  speechProvider,
+  transcribe,
+} from "@/api/speech.ts";
+import { micErrorMessage, speechErrorMessage } from "@/utils/errors.ts";
+import { blobToWav } from "./audio.ts";
 
 const MAX_SECONDS = 120;
+// 点一下就停的录音：MediaRecorder 可能一帧都没吐（空/极小 blob），或时长可以忽略，
+// 送去云端只会解码失败返回 500，在本地直接拦下给可读提示。
+const MIN_RECORD_MS = 500;
+const MIN_BLOB_BYTES = 2048;
+const TOO_SHORT_MESSAGE = "录音时间太短，请靠近麦克风再说一次";
 
 export type RecorderState = "idle" | "recording" | "processing";
 
@@ -69,11 +81,19 @@ export function useRecorder(onResult: (text: string) => void) {
 
   const speechWindow = window as unknown as SpeechWindow;
   const Recognition = speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition;
-  const useBrowserRecognition = speechProvider() === "browser";
-  const supported = useBrowserRecognition
+  const preferBrowser = speechProvider() === "browser";
+  const supported = preferBrowser
     ? Recognition !== undefined
     : typeof navigator.mediaDevices?.getUserMedia === "function" &&
       typeof MediaRecorder !== "undefined";
+  // null 表示健康状态未知，不因此拦住用户
+  const asrAvailable = ref<boolean | null>(null);
+
+  if (!preferBrowser) {
+    void speechHealth().then((health) => {
+      asrAvailable.value = health === null ? null : health.asr.ok;
+    });
+  }
 
   function clearTimer(): void {
     if (timer !== null) {
@@ -177,7 +197,7 @@ export function useRecorder(onResult: (text: string) => void) {
       return;
     }
 
-    if (useBrowserRecognition) {
+    if (preferBrowser) {
       recognition?.stop();
       return;
     }
@@ -188,18 +208,35 @@ export function useRecorder(onResult: (text: string) => void) {
 
     state.value = "processing";
     clearTimer();
-
-    const blob = await stopMediaRecorder();
-    stopTracks();
+    const recordedMs = Date.now() - startedAt;
 
     try {
-      const text = await transcribe(blob);
-      if (text.trim().length > 0) {
-        onResult(text.trim());
+      const blob = await stopMediaRecorder();
+      stopTracks();
+      if (recordedMs < MIN_RECORD_MS || blob.size < MIN_BLOB_BYTES) {
+        error.value = TOO_SHORT_MESSAGE;
+        return;
+      }
+      // 统一转成 16k 单声道 WAV 再上传，避免 webm/opus 在远端解码失败
+      const audio = await blobToWav(blob);
+      const result = await transcribe(audio);
+      const text = result.text.trim();
+      if (text.length > 0) {
+        onResult(text);
+      } else {
+        error.value = "没有听清，请靠近麦克风再试一次";
       }
     } catch (cause) {
-      error.value = errorMessage(cause, "录音失败");
+      if (isSpeechUnavailable(cause)) {
+        asrAvailable.value = false;
+        markSpeechUnavailable("asr");
+        error.value = `${speechErrorMessage(cause, "asr")}${Recognition ? "；再点一次麦克风可改用浏览器识别" : ""}`;
+      } else {
+        error.value = speechErrorMessage(cause, "asr");
+      }
     } finally {
+      // 异常时（stopMediaRecorder 抛错）也要释放麦克风
+      stopTracks();
       mediaRecorder = null;
       chunks = [];
       seconds.value = 0;
@@ -220,13 +257,24 @@ export function useRecorder(onResult: (text: string) => void) {
     }
 
     try {
-      if (useBrowserRecognition) {
+      if (preferBrowser) {
         startRecognition();
-      } else {
-        await startMediaRecorder();
+        return;
       }
+
+      if (asrAvailable.value === false) {
+        if (Recognition) {
+          error.value = "云端语音识别暂不可用，已切换为浏览器识别";
+          startRecognition();
+          return;
+        }
+        error.value = "语音识别服务暂不可用，请稍后再试或直接输入文字";
+        return;
+      }
+
+      await startMediaRecorder();
     } catch (cause) {
-      error.value = errorMessage(cause, "录音失败");
+      error.value = micErrorMessage(cause);
       stopTracks();
       state.value = "idle";
     }

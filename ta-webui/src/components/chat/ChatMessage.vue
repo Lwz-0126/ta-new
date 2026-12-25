@@ -5,11 +5,15 @@ import AppIcon from "@/components/ui/AppIcon.vue";
 import MarkdownContent from "@/components/ui/MarkdownContent.vue";
 import type { ChatMessage } from "@/types/index.ts";
 
-const props = defineProps<{
-  message: ChatMessage;
-  playing: boolean;
-  loading: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    message: ChatMessage;
+    playing: boolean;
+    loading: boolean;
+    voiceLabel?: string;
+  }>(),
+  { voiceLabel: "默认音色" },
+);
 
 const emit = defineEmits<{ speak: [message: ChatMessage] }>();
 
@@ -91,7 +95,7 @@ const tokenLabel = computed(() => {
             <AppIcon :name="playing ? 'pause' : 'play_arrow'" class="text-[18px]" />
             <span>{{ playing ? "停止朗读" : loading ? "合成中…" : "朗读解析" }}</span>
           </button>
-          <span class="text-[11px] text-slate-400">1.0x · 清雅音色</span>
+          <span class="text-[11px] text-slate-400">1.0x · {{ voiceLabel }}</span>
         </div>
 
         <MarkdownContent :content="message.content" />
