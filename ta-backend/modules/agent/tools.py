@@ -245,36 +245,9 @@ async def execute_tool(name: str, raw_args: str, ctx: AgentContext) -> ToolResul
     )
 
 
-# ── 课程资料检索：优先查 course/resource 真实库，查不到再回退演示数据 ──
-# 桥接层负责 user/课程隔离与安全 id 转换；demo 课程（非数字 id）查库无意义，
-# 因此自动回退到下面的 DEMO_NOTES，保证纯前端 demo 模式仍可教学。
-DEMO_NOTES: tuple[tuple[str, str, str], ...] = (
-    (
-        "db-101",
-        "第3章 事务",
-        "事务是不可分割的操作序列，满足 ACID 特性：原子性、一致性、隔离性、持久性。",
-    ),
-    (
-        "db-101",
-        "第3章 隔离级别",
-        (
-            "SQL 标准定义四种隔离级别：读未提交、读已提交、可重复读、串行化。"
-            "级别越高，并发异常越少，但并发度越低。"
-        ),
-    ),
-    (
-        "db-101",
-        "第3章 并发异常",
-        "常见并发异常包括脏读、不可重复读和幻读；不同隔离级别分别能避免其中一部分。",
-    ),
-    (
-        "prob-101",
-        "第2章 条件概率",
-        "条件概率描述事件 B 已发生前提下事件 A 的概率，公式为 P(A|B)=P(A∩B)/P(B)。",
-    ),
-)
-
-
+# ── 课程资料检索：只查 course/resource 真实知识库 ──
+# 桥接层负责 user/课程隔离与安全 id 转换；查不到或查库失败时如实降级，
+# 绝不返回硬编码的假讲义，避免模型把演示内容当成学生课程资料引用。
 class SearchArgs(BaseModel):
     keyword: str = Field(
         min_length=1,
@@ -292,45 +265,30 @@ def search_course_materials(ctx: AgentContext, args: SearchArgs) -> str:
     检索范围由后端按当前用户与课程限定，模型不能跨用户或跨课程取资料。
     """
     keyword = args.keyword.strip().lower()
-
-    # 1) 真实库：知识点正文 + 已解析资料切片（带定位）。demo id 会被桥接层识别并跳过。
-    real_hits: list[str] = []
+    hits: list[str] = []
     try:
         with course_bridge.read_session() as session:
             for title, snippet in course_bridge.search_nodes(
                 session, ctx.user_id, ctx.course_id, keyword
             ):
-                real_hits.append(f"【知识点·{title}】{snippet}")
+                hits.append(f"【知识点·{title}】{snippet}")
             for title, locator, snippet in course_bridge.search_resources(
                 session, ctx.user_id, keyword
             ):
                 mark = f"（{locator}）" if locator else ""
-                real_hits.append(f"【资料·{title}{mark}】{snippet}")
-    except Exception as exc:  # noqa: BLE001 - 工具降级：查库失败回退演示资料，不暴露给模型
+                hits.append(f"【资料·{title}{mark}】{snippet}")
+    except Exception as exc:  # noqa: BLE001 - 工具降级：查库失败只返回可读提示，不暴露给模型
         # 真实原因只写日志（脱敏），便于线上排障；返回给模型的仍是降级文本。
-        logger.warning("检索真实课程库失败，回退演示资料：%s", _redact(f"{type(exc).__name__}: {exc}"))
+        logger.warning("检索真实课程知识库失败：%s", _redact(f"{type(exc).__name__}: {exc}"))
+        return "知识库暂时不可用，请基于已有知识回答，不要编造教材原文、页码或出处。"
 
-    if real_hits:
-        return "\n".join(real_hits[:8])
-
-    # 2) 回退：demo 模式（course_id 是 dsa/prob 这类非数字 id）仍用内置讲义。
-    notes = [
-        (title, content)
-        for course_id, title, content in DEMO_NOTES
-        if ctx.course_id is None or course_id == ctx.course_id
-    ]
-    hits = [
-        (title, content)
-        for title, content in notes
-        if keyword in title.lower() or keyword in content.lower()
-    ]
-    if not hits:
-        topics = "、".join(title for title, _ in notes) or "当前课程暂无可检索资料"
-        return (
-            f"未找到与「{args.keyword}」匹配的讲义。"
-            f"当前课程可检索的知识点：{topics}。可以换一个更具体的关键词再试。"
-        )
-    return "\n".join(f"【{title}】{content}" for title, content in hits)
+    if hits:
+        return "\n".join(hits[:8])
+    return (
+        f"知识库中未找到与「{args.keyword}」匹配的知识点或讲义。"
+        "请如实说明没有检索到对应资料，不要编造教材原文、页码或出处；"
+        "可以提示学生上传课件并生成知识库，或换一个关键词再试。"
+    )
 
 
 # ── 知识库工具：资料切片检索与学习路径（读真实库，按用户隔离）──────────
