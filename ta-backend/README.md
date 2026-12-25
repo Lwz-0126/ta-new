@@ -131,8 +131,6 @@ scripts/                 开发期工具脚本，应用运行时不导入
 | DELETE | `/courses/{id}/nodes/{nid}` | 删除节点及其子树（清理引用与别人的先修） |
 | DELETE | `/courses/{id}` | 删除整门课（节点 + 引用 + 课程绑定） |
 | GET | `/courses/{id}/outline` | L1/L2 大纲树（不含正文）；默认只给已确认节点，管理端传 `include_drafts=true` |
-| GET | `/courses/{id}/knowledge.md` | 渐进式披露的审阅视图（总览 + `<details>` 折叠正文）；支持 `include_drafts` |
-
 > **审核闸门**：课程建好后一律是 `draft`；发布后所有修改（节点、审阅、绑定、改课程信息）都会返回 `COURSE_PUBLISHED`，必须先 `POST /courses/{id}/unpublish`。默认读接口只返回已发布课程 + 已确认节点（学生 / Agent 视角），管理端 / 审阅端显式带 `include_drafts=true`。服务启动时会把上次中断的 `parsing` / 「生成中」任务标记为失败并写明原因，前端可重试。
 
 成功响应一律返回 200；业务错误由全局处理器统一转为 `{code, detail}`，HTTP 层不编写 `try/except`。

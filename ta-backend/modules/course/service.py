@@ -857,22 +857,7 @@ def course_resources(
     return refs
 
 
-# ── 两种文本视图 ──────────────────────────────────────────────────────
-def knowledge_markdown(
-    session: Session, course_id: int, owner_id: int, include_drafts: bool = False
-) -> str:
-    """给人审阅的渐进式披露 Markdown；默认只导出已发布/已确认内容。"""
-    course = get_owned_course(session, course_id, owner_id)
-    nodes = _visible_nodes(course, list_nodes(session, course_id), include_drafts)
-    refs_by_node = {
-        node.id: node_resources(session, node) for node in nodes if node.id is not None
-    }
-    resource_count = len(
-        {ref.resource_id for refs in refs_by_node.values() for ref in refs}
-    )
-    return markdown.render_review_markdown(course, nodes, refs_by_node, resource_count)
-
-
+# ── Agent 文本视图 ─────────────────────────────────────────────────────
 def agent_outline(
     session: Session, course_id: int, owner_id: int, include_drafts: bool = False
 ) -> str:

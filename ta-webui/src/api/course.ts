@@ -17,7 +17,7 @@ import type {
   ReviewStatus,
   UnitDetail,
 } from "@/types/index.ts";
-import { request, requestBlob } from "./client.ts";
+import { request } from "./client.ts";
 
 function draftsQuery(includeDrafts: boolean): string {
   return includeDrafts ? "?include_drafts=true" : "";
@@ -208,22 +208,6 @@ export async function bindNodeResource(
       method: "POST",
     },
   );
-}
-
-/** 导出审阅视图（纯文本 Markdown，需带登录态，所以走 blob）。 */
-export async function getKnowledgeMarkdown(
-  courseId: string,
-  includeDrafts = false,
-): Promise<string> {
-  if (demoMode) {
-    const { demoKnowledgeMarkdown } = await import("@/demo/courses.ts");
-    return demoKnowledgeMarkdown(courseId);
-  }
-
-  const blob = await requestBlob(
-    `/courses/${courseId}/knowledge.md${draftsQuery(includeDrafts)}`,
-  );
-  return blob.text();
 }
 
 /** 修改课程标题 / 简介（已发布课程要先撤回发布）。 */

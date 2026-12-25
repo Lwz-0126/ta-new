@@ -390,9 +390,6 @@ async function removeCourseResource(resourceId: string): Promise<void> {
   }
 }
 
-function exportMarkdown(): void {
-  void admin.exportMarkdown(courseId.value);
-}
 </script>
 
 <template>
@@ -409,13 +406,6 @@ function exportMarkdown(): void {
           @click="router.push('/admin/courses')"
         >
           返回课程管理
-        </button>
-        <button
-          type="button"
-          class="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900"
-          @click="exportMarkdown"
-        >
-          导出 knowledge.md
         </button>
         <button
           type="button"

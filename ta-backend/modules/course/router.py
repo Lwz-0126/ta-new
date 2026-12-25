@@ -2,7 +2,7 @@
 
 接口分两类：
 - UI 接口（前端 `ta-webui/src/api/course.ts` 已经在调）：列表 / 详情 / 单元；
-- 写与导出接口（讲稿补的）：建课、录节点、审阅、绑定资料、L1 大纲、knowledge.md。
+- 写接口（讲稿补的）：建课、录节点、审阅、绑定资料、L1 大纲。
 
 不写 try/except：业务失败由 service 抛 ServiceError，全局处理器统一转 `{code, detail}`。
 """
@@ -10,8 +10,6 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
-from fastapi.responses import PlainTextResponse
-
 from core.database import SessionDep
 from modules.auth.deps import get_current_user
 from modules.auth.models import User
@@ -115,21 +113,6 @@ def read_outline(
     """L1/L2 大纲树，不含正文：给 Agent 定位用，也不怕一门课几百个知识点。"""
     assert user.id is not None
     return service.outline(session, course_id, user.id, include_drafts=include_drafts)
-
-
-@router.get("/{course_id}/knowledge.md", response_class=PlainTextResponse)
-def export_knowledge_md(
-    course_id: int,
-    session: SessionDep,
-    user: CurrentUser,
-    include_drafts: bool = Query(False),
-) -> PlainTextResponse:
-    """渐进式披露的审阅视图：总览表 + 章节 + `<details>` 折叠正文。"""
-    assert user.id is not None
-    content = service.knowledge_markdown(
-        session, course_id, user.id, include_drafts=include_drafts
-    )
-    return PlainTextResponse(content, media_type="text/markdown; charset=utf-8")
 
 
 @router.get("/{course_id}/units/{unit_id}")

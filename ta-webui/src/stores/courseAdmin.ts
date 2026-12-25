@@ -9,7 +9,6 @@ import {
   generateCourse,
   getCourse,
   getCourseResources,
-  getKnowledgeMarkdown,
   getOutline,
   getUnit,
   publishCourse,
@@ -392,21 +391,6 @@ export const useCourseAdminStore = defineStore("courseAdmin", () => {
     }
   }
 
-  async function exportMarkdown(courseId: string): Promise<void> {
-    try {
-      const markdown = await getKnowledgeMarkdown(courseId, true);
-      const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = `${course.value?.title ?? "course"}-knowledge.md`;
-      anchor.click();
-      URL.revokeObjectURL(url);
-    } catch (cause) {
-      error.value = errorMessage(cause);
-    }
-  }
-
   return {
     course,
     outline,
@@ -434,6 +418,5 @@ export const useCourseAdminStore = defineStore("courseAdmin", () => {
     bindCourseLink,
     removeCourseLink,
     updateCourseInfo,
-    exportMarkdown,
   };
 });

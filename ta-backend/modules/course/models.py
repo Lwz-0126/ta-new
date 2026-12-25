@@ -7,7 +7,7 @@
 - `CourseResource`：课程级绑定的资料（用于「关联资料 N 份」统计）。
 
 `review_status`、`difficulty`、`source_resource_id` 是「审阅流」的底座：
-MVP 只在 `/knowledge.md` 和 `/docs` 里用，P1 的编辑器会正式消费它们。
+审阅页、发布闸门和 Agent 读取都会使用它们。
 """
 
 from datetime import UTC, datetime
