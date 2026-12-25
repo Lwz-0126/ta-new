@@ -425,6 +425,7 @@ function exportMarkdown(): void {
           编辑信息
         </button>
         <button
+          v-if="!admin.loading && !hasNodes"
           type="button"
           class="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
           :disabled="admin.saving || admin.course?.status === 'published'"
@@ -525,7 +526,7 @@ function exportMarkdown(): void {
     <div v-else class="grid gap-4 lg:grid-cols-[320px_1fr]">
       <aside class="rounded-2xl border border-slate-200 bg-white p-3">
         <p v-if="!admin.outline.length" class="px-2 py-6 text-center text-xs text-slate-400">
-          还没有节点，点右上角「新建章 / 知识点」或「从资料生成草稿」。
+          还没有节点，从资料生成。
         </p>
 
         <ReviewTree
