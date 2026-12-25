@@ -342,6 +342,10 @@ export interface BindResult {
   bound: boolean;
 }
 
+export interface ReviewAllResult {
+  approved: number;
+}
+
 export interface ResourceContent {
   id: string;
   title: string;

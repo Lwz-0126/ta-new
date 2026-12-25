@@ -87,12 +87,14 @@ const courseBindId = ref("");
 const deleteConfirm = ref(false);
 const publishConfirm = ref(false);
 const unpublishConfirm = ref(false);
+const reviewAllConfirm = ref(false);
 const courseEditOpen = ref(false);
 const courseSaving = ref(false);
 const courseEditForm = reactive({ title: "", description: "" });
 
 const selectedIsUnit = computed(() => (admin.selected ? isUnitNode(admin.selected) : false));
 const hasNodes = computed(() => admin.outline.length > 0);
+const pendingReviewCount = computed(() => Math.max(0, admin.total - admin.approved));
 
 /** 编辑节点时，先修候选项排除自己与自己的后代，避免形成环。 */
 const prerequisiteCandidates = computed<FlatNode[]>(() => {
@@ -154,11 +156,30 @@ onUnmounted(() => {
 async function select(node: NodeSummary): Promise<void> {
   notice.value = null;
   deleteConfirm.value = false;
+  reviewAllConfirm.value = false;
   await admin.selectNode(courseId.value, node);
 }
 
 async function toggleReview(node: NodeSummary): Promise<void> {
+  reviewAllConfirm.value = false;
   await admin.toggleReview(courseId.value, node);
+}
+
+async function submitReviewAll(): Promise<void> {
+  if (admin.course?.status === "published") {
+    return;
+  }
+  if (!reviewAllConfirm.value) {
+    reviewAllConfirm.value = true;
+    notice.value = null;
+    return;
+  }
+
+  const approved = await admin.approveAll(courseId.value);
+  reviewAllConfirm.value = false;
+  if (approved !== null) {
+    notice.value = `已一键确认 ${approved} 条知识点。`;
+  }
 }
 
 function openEdit(): void {
@@ -369,9 +390,6 @@ async function removeCourseResource(resourceId: string): Promise<void> {
   }
 }
 
-function exportMarkdown(): void {
-  void admin.exportMarkdown(courseId.value);
-}
 </script>
 
 <template>
@@ -392,18 +410,12 @@ function exportMarkdown(): void {
         <button
           type="button"
           class="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900"
-          @click="exportMarkdown"
-        >
-          导出 knowledge.md
-        </button>
-        <button
-          type="button"
-          class="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900"
           @click="openCourseEdit"
         >
           编辑信息
         </button>
         <button
+          v-if="!admin.loading && !hasNodes"
           type="button"
           class="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
           :disabled="admin.saving || admin.course?.status === 'published'"
@@ -467,6 +479,36 @@ function exportMarkdown(): void {
         审阅进度：<span class="font-medium text-slate-900">{{ admin.approved }}</span> / {{ admin.total }} 已确认
       </span>
       <StatusBadge v-if="admin.course" :badge="courseStatusBadge(admin.course.status)" />
+      <div
+        v-if="admin.course?.status !== 'published' && pendingReviewCount > 0"
+        class="ml-auto flex items-center gap-2"
+      >
+        <button
+          v-if="reviewAllConfirm"
+          type="button"
+          class="text-[11px] text-slate-400 transition hover:text-slate-600"
+          @click="reviewAllConfirm = false"
+        >
+          取消
+        </button>
+        <button
+          type="button"
+          class="rounded-md border px-3 py-1.5 text-xs font-medium transition disabled:opacity-50"
+          :class="
+            reviewAllConfirm
+              ? 'border-amber-300 bg-amber-50 text-amber-700 hover:border-amber-300'
+              : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900'
+          "
+          :disabled="admin.saving"
+          @click="submitReviewAll"
+        >
+          {{
+            reviewAllConfirm
+              ? `确认全部 ${pendingReviewCount} 条？`
+              : `一键确认全部（${pendingReviewCount}）`
+          }}
+        </button>
+      </div>
     </div>
 
     <div v-if="admin.loading" class="text-sm text-slate-400">加载中…</div>
@@ -474,7 +516,7 @@ function exportMarkdown(): void {
     <div v-else class="grid gap-4 lg:grid-cols-[320px_1fr]">
       <aside class="rounded-2xl border border-slate-200 bg-white p-3">
         <p v-if="!admin.outline.length" class="px-2 py-6 text-center text-xs text-slate-400">
-          还没有节点，点右上角「新建章 / 知识点」或「从资料生成草稿」。
+          还没有节点，从资料生成。
         </p>
 
         <ReviewTree

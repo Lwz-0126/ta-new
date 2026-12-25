@@ -45,7 +45,7 @@ cd D:\projects\ta-new\ta-backend
 课程：`GET /courses`、`POST /courses`、`GET /courses/{id}`、`GET /courses/{id}/units/{unit_id}`、
 `POST /courses/{id}/nodes`、`PATCH /courses/{id}/nodes/{node_id}/review`、
 `POST /courses/{id}/resources/{rid}`、`POST /courses/{id}/nodes/{nid}/resources/{rid}?locator=`、
-`GET /courses/{id}/outline`、`GET /courses/{id}/knowledge.md`。
+`GET /courses/{id}/outline`。
 
 ## 五、关键设计决定
 
@@ -57,7 +57,7 @@ cd D:\projects\ta-new\ta-backend
 4. **树不存 `kind` 列**：叶子=unit，深度 0 的有子节点=chapter，更深=section，由结构推导。
 5. **先修存逗号分隔 id，后继不存**：反查「谁的先修里有我」，改一处不会两边不同步。
 6. **审阅字段先埋**：`review_status` / `difficulty` / `source_resource_id` 都有列有接口（PATCH review），
-   `knowledge.md` 顶部显示「N/M 已确认」，P1 的编辑器可以直接长在这上面。
+   课程审阅页会显示当前已确认 / 总知识点数。
 
 ## 六、已知边界（2026-12 更新）
 
@@ -70,12 +70,14 @@ PPTX 图表/SmartArt/讲稿备注/页眉页脚过滤，PDF 重复页眉页脚与
 「解析中 / 生成中」任务标成失败并写明原因。
 前端已补：课程与资料列表的搜索 / 加载更多；审阅页可编辑节点的先修、同层排序与主要来源资料。
 审阅页左侧改为按章节分组的树：章/节只是分组，只有叶子知识点可点开右侧详情；发布只校验叶子知识点的
-确认状态，章节在发布时自动确认；审阅进度和 `knowledge.md` 统计只计算叶子知识点。
+确认状态，章节在发布时自动确认；审阅进度只计算叶子知识点。
+审阅页支持「一键确认全部」叶子知识点（二次确认）；接口 `POST /courses/{id}/review-all`，已发布课程需先撤回发布。
+`knowledge.md` 导出视图及接口已于 2026-12-25 按需求移除；审阅和确认统一在课程审阅页完成。
 生成草稿时模型会同时产出**难度、先修关系、资料定位**（后继由先修自动推导，资料定位落成
 `NodeResource.locator`）；生成模型可用 `GENERATION_MODEL` 单独指定（DeepSeek 当前最强是
 `deepseek-flash`，即 V4.1 Flash；单次超时 `GENERATION_TIMEOUT_SECONDS`，默认 180 秒）。
 新接口：`PATCH /courses/{id}`、`POST /courses/{id}/unpublish`、`PUT/GET /resources/{id}/file`、
-`PATCH /resources/{id}/fragments/{fid}`。
+`PATCH /resources/{id}/fragments/{fid}`、`POST /courses/{id}/review-all`。
 
 仍待处理：
 

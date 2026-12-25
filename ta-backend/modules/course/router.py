@@ -2,7 +2,7 @@
 
 接口分两类：
 - UI 接口（前端 `ta-webui/src/api/course.ts` 已经在调）：列表 / 详情 / 单元；
-- 写与导出接口（讲稿补的）：建课、录节点、审阅、绑定资料、L1 大纲、knowledge.md。
+- 写接口（讲稿补的）：建课、录节点、审阅、绑定资料、L1 大纲。
 
 不写 try/except：业务失败由 service 抛 ServiceError，全局处理器统一转 `{code, detail}`。
 """
@@ -10,8 +10,6 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
-from fastapi.responses import PlainTextResponse
-
 from core.database import SessionDep
 from modules.auth.deps import get_current_user
 from modules.auth.models import User
@@ -31,6 +29,7 @@ from modules.course.schemas import (
     NodeSummary,
     NodeUpdate,
     ResourceRef,
+    ReviewAllResult,
     UnitDetail,
 )
 
@@ -116,21 +115,6 @@ def read_outline(
     return service.outline(session, course_id, user.id, include_drafts=include_drafts)
 
 
-@router.get("/{course_id}/knowledge.md", response_class=PlainTextResponse)
-def export_knowledge_md(
-    course_id: int,
-    session: SessionDep,
-    user: CurrentUser,
-    include_drafts: bool = Query(False),
-) -> PlainTextResponse:
-    """渐进式披露的审阅视图：总览表 + 章节 + `<details>` 折叠正文。"""
-    assert user.id is not None
-    content = service.knowledge_markdown(
-        session, course_id, user.id, include_drafts=include_drafts
-    )
-    return PlainTextResponse(content, media_type="text/markdown; charset=utf-8")
-
-
 @router.get("/{course_id}/units/{unit_id}")
 def read_unit(
     course_id: int,
@@ -168,6 +152,17 @@ def review_node(
     assert user.id is not None
     node = service.set_review(session, course_id, node_id, user.id, body.review_status)
     return service.node_detail(node)
+
+
+@router.post("/{course_id}/review-all")
+def review_all_nodes(
+    course_id: int, session: SessionDep, user: CurrentUser
+) -> ReviewAllResult:
+    """一键确认全部叶子知识点（章节分组不参与人工确认）。"""
+    assert user.id is not None
+    return ReviewAllResult(
+        approved=service.approve_all_nodes(session, course_id, user.id)
+    )
 
 
 @router.get("/{course_id}/resources")

@@ -9,10 +9,10 @@ import {
   generateCourse,
   getCourse,
   getCourseResources,
-  getKnowledgeMarkdown,
   getOutline,
   getUnit,
   publishCourse,
+  reviewAllNodes,
   reviewNode,
   unbindCourseResource,
   unbindNodeResource,
@@ -158,6 +158,21 @@ export const useCourseAdminStore = defineStore("courseAdmin", () => {
       }
     } catch (cause) {
       error.value = errorMessage(cause);
+    } finally {
+      saving.value = false;
+    }
+  }
+
+  async function approveAll(courseId: string): Promise<number | null> {
+    saving.value = true;
+    error.value = null;
+    try {
+      const result = await reviewAllNodes(courseId);
+      await refreshOutline(courseId);
+      return result.approved;
+    } catch (cause) {
+      error.value = errorMessage(cause);
+      return null;
     } finally {
       saving.value = false;
     }
@@ -376,21 +391,6 @@ export const useCourseAdminStore = defineStore("courseAdmin", () => {
     }
   }
 
-  async function exportMarkdown(courseId: string): Promise<void> {
-    try {
-      const markdown = await getKnowledgeMarkdown(courseId, true);
-      const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = `${course.value?.title ?? "course"}-knowledge.md`;
-      anchor.click();
-      URL.revokeObjectURL(url);
-    } catch (cause) {
-      error.value = errorMessage(cause);
-    }
-  }
-
   return {
     course,
     outline,
@@ -406,6 +406,7 @@ export const useCourseAdminStore = defineStore("courseAdmin", () => {
     load,
     selectNode,
     toggleReview,
+    approveAll,
     addNode,
     bindResource,
     saveNode,
@@ -417,6 +418,5 @@ export const useCourseAdminStore = defineStore("courseAdmin", () => {
     bindCourseLink,
     removeCourseLink,
     updateCourseInfo,
-    exportMarkdown,
   };
 });

@@ -1,4 +1,4 @@
-"""课程模块的接口测试：知识树、先修 / 后继、审阅、knowledge.md、删除保护。"""
+"""课程模块的接口测试：知识树、先修 / 后继、审阅、删除保护。"""
 
 import time
 
@@ -79,43 +79,6 @@ def test_unit_detail_links_prerequisites_and_successors(client, auth):
         f"/courses/{course_id}/units/{first['id']}", headers=headers, params=ADMIN
     ).json()
     assert first_detail["successors"] == [second["id"]]
-
-
-def test_knowledge_markdown_shows_review_progress(client, auth):
-    headers = auth()
-    course_id = create_course(client, headers)
-    chapter = create_node(client, headers, course_id, title="第 1 章 线性结构", summary="章摘要")
-    first = create_node(
-        client,
-        headers,
-        course_id,
-        title="数组与链表",
-        parent_id=chapter["id"],
-        summary="连续内存与指针跳转的取舍",
-        content_md="数组随机访问是 O(1)。",
-    )
-    create_node(client, headers, course_id, title="栈与队列", parent_id=chapter["id"])
-
-    markdown = client.get(
-        f"/courses/{course_id}/knowledge.md", headers=headers, params=ADMIN
-    )
-    assert markdown.status_code == 200
-    assert "text/markdown" in markdown.headers["content-type"]
-    assert "<details>" in markdown.text
-    # 章节只是分组，审阅进度只统计 2 个叶子知识点
-    assert "0/2" in markdown.text
-
-    client.patch(
-        f"/courses/{course_id}/nodes/{first['id']}/review",
-        headers=headers,
-        json={"review_status": "approved"},
-    )
-
-    updated = client.get(
-        f"/courses/{course_id}/knowledge.md", headers=headers, params=ADMIN
-    )
-    assert "1/2" in updated.text
-    assert "[approved]" in updated.text
 
 
 def test_outline_is_lightweight_and_nested(client, auth):
@@ -332,6 +295,34 @@ def test_publish_only_requires_leaf_units_and_auto_approves_chapters(client, aut
     ).json()
     assert outline[0]["review_status"] == "approved"
     assert outline[0]["children"][0]["review_status"] == "approved"
+
+
+def test_review_all_approves_leaf_nodes_and_allows_publish(client, auth):
+    headers = auth()
+    course_id = create_course(client, headers)
+    chapter_a = create_node(client, headers, course_id, title="第 1 章")
+    create_node(client, headers, course_id, title="知识点 A", parent_id=chapter_a["id"])
+    create_node(client, headers, course_id, title="知识点 B", parent_id=chapter_a["id"])
+    chapter_b = create_node(client, headers, course_id, title="第 2 章")
+    create_node(client, headers, course_id, title="知识点 C", parent_id=chapter_b["id"])
+
+    response = client.post(f"/courses/{course_id}/review-all", headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.json()["approved"] == 3
+
+    outline = client.get(
+        f"/courses/{course_id}/outline", headers=headers, params=ADMIN
+    ).json()
+    leaves = outline[0]["children"] + outline[1]["children"]
+    assert all(item["review_status"] == "approved" for item in leaves)
+
+    published = client.post(f"/courses/{course_id}/publish", headers=headers)
+    assert published.status_code == 200, published.text
+
+    # 发布后课程锁定，批量审阅也必须先撤回发布
+    locked = client.post(f"/courses/{course_id}/review-all", headers=headers)
+    assert locked.status_code == 400
+    assert locked.json()["code"] == "COURSE_PUBLISHED"
 
 
 def test_other_user_cannot_delete_course(client, auth):
@@ -676,7 +667,7 @@ def test_public_reads_require_published_course_and_approved_nodes(client, auth):
         client, headers, course_id, title="数组", parent_id=chapter["id"], content_md="正文"
     )
 
-    for suffix in ("", "/outline", f"/units/{unit['id']}", "/knowledge.md", "/resources"):
+    for suffix in ("", "/outline", f"/units/{unit['id']}", "/resources"):
         response = client.get(f"/courses/{course_id}{suffix}", headers=headers)
         assert response.status_code == 400, suffix
         assert response.json()["code"] == "COURSE_NOT_FOUND"
@@ -701,10 +692,6 @@ def test_public_reads_require_published_course_and_approved_nodes(client, auth):
         client.get(
             f"/courses/{course_id}/units/{unit['id']}", headers=headers
         ).status_code
-        == 200
-    )
-    assert (
-        client.get(f"/courses/{course_id}/knowledge.md", headers=headers).status_code
         == 200
     )
     assert client.get(f"/courses/{course_id}/resources", headers=headers).status_code == 200

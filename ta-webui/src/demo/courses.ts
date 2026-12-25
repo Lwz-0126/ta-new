@@ -459,9 +459,16 @@ export function publishDemoCourse(courseId: string): CoursePublic {
     throw new Error("课程还没有任何知识点，不能发布");
   }
 
-  const pending = nodes.filter((node) => (reviewState.get(node.id) ?? "draft") !== "approved");
+  // 与服务端一致：章 / 节只是分组，只检查叶子知识点是否确认。
+  const leaves = nodes.filter((node) => node.children.length === 0);
+  const pending = leaves.filter((node) => (reviewState.get(node.id) ?? "draft") !== "approved");
   if (pending.length > 0) {
     throw new Error(`还有 ${pending.length} 条知识未确认，确认完再发布`);
+  }
+  for (const node of nodes) {
+    if (node.children.length > 0) {
+      reviewState.set(node.id, "approved");
+    }
   }
   detail.status = "published";
   const summary = localCourses.find((course) => course.id === courseId);
@@ -499,45 +506,3 @@ export function unpublishDemoCourse(courseId: string): CoursePublic {
 export function demoNodeResources(nodeId: string): ResourceRef[] {
   return (nodeResources.get(nodeId) ?? []).map((item) => ({ ...item }));
 }
-
-export function demoKnowledgeMarkdown(courseId: string): string {
-  const detail = detailOf(courseId);
-  const nodes = detail.tree.flatMap((chapter) => [chapter, ...chapter.children]);
-  const approved = nodes.filter((node) => reviewState.get(node.id) === "approved").length;
-  const lines: string[] = [
-    `# ${detail.title}`,
-    "",
-    `> 审阅进度：\`${approved}/${nodes.length}\` 已确认 · 关联资料：0 份`,
-    "",
-    "## 课程总览（L1）",
-    "",
-    "| 章节 | 一句话摘要 | 难度 | 审阅状态 |",
-    "| --- | --- | :---: | :---: |",
-  ];
-  for (const chapter of detail.tree) {
-    lines.push(
-      `| ${chapter.title} | ${nodeSummary.get(chapter.id) ?? "—"} | ${nodeDifficulty.get(chapter.id) ?? 2}/5 | ` +
-        `\`${reviewState.get(chapter.id) ?? "draft"}\` |`,
-    );
-  }
-  for (const [index, chapter] of detail.tree.entries()) {
-    lines.push("", "---", "", `## ${index + 1}. ${chapter.title}（L2）`, "");
-    for (const leaf of chapter.children) {
-      const refs = nodeResources.get(leaf.id) ?? [];
-      const source = refs.length
-        ? " · 来源: " + refs.map((ref) => `\`${ref.title}\`${ref.locator ? ` ${ref.locator}` : ""}`).join("、")
-        : "";
-      lines.push(
-        "<details>",
-        `<summary><b>${leaf.title}</b> · 难度 ${nodeDifficulty.get(leaf.id) ?? 2}/5 · ` +
-          `[${reviewState.get(leaf.id) ?? "draft"}]${source}</summary>`,
-        "",
-        nodeContent.get(leaf.id) ?? "_（待补充详细内容）_",
-        "</details>",
-        "",
-      );
-    }
-  }
-  return lines.join("\n") + "\n";
-}
-

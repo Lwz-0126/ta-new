@@ -135,16 +135,29 @@ class ToolTest(unittest.IsolatedAsyncioTestCase):
     """工具注册表的边界：命中、未知工具、参数非法。"""
 
     async def test_search_hit(self) -> None:
-        result = await execute_tool(
-            "search_course_materials",
-            '{"keyword": "隔离级别"}',
-            AgentContext(user_id=1, run_id="run-tool"),
+        """只查真实知识库：库里没有数据时如实返回未找到，不返回假讲义。"""
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
         )
+        SQLModel.metadata.create_all(engine)
+        try:
+            with patch.object(course_bridge, "enging", engine):
+                result = await execute_tool(
+                    "search_course_materials",
+                    '{"keyword": "隔离级别"}',
+                    AgentContext(user_id=1, run_id="run-tool"),
+                )
+        finally:
+            engine.dispose()
         self.assertTrue(result.ok)
-        self.assertIn("隔离级别", result.content)
+        self.assertIn("未找到", result.content)
+        self.assertNotIn("ACID", result.content)
+        self.assertNotIn("读未提交", result.content)
 
     async def test_search_reads_real_knowledge_base(self) -> None:
-        """真实库有数据时优先读真实知识点/资料，而不是 DEMO_NOTES。"""
+        """检索结果全部来自真实 course/resource 知识库。"""
         engine = create_engine(
             "sqlite://",
             connect_args={"check_same_thread": False},
@@ -196,15 +209,26 @@ class ToolTest(unittest.IsolatedAsyncioTestCase):
         engine.dispose()
 
     async def test_search_is_scoped_to_course(self) -> None:
-        result = await execute_tool(
-            "search_course_materials",
-            '{"keyword": "事务"}',
-            AgentContext(user_id=1, run_id="run-scope", course_id="prob-101"),
+        """非数字课程 id 不查真实库，也不再回退到硬编码演示讲义。"""
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
         )
+        SQLModel.metadata.create_all(engine)
+        try:
+            with patch.object(course_bridge, "enging", engine):
+                result = await execute_tool(
+                    "search_course_materials",
+                    '{"keyword": "事务"}',
+                    AgentContext(user_id=1, run_id="run-scope", course_id="prob-101"),
+                )
+        finally:
+            engine.dispose()
         self.assertTrue(result.ok)
         self.assertIn("未找到", result.content)
         self.assertNotIn("ACID", result.content)
-        self.assertIn("条件概率", result.content)
+        self.assertNotIn("条件概率", result.content)
 
     async def test_long_tool_output_is_truncated(self) -> None:
         async def long_probe(ctx: AgentContext, args) -> str:
@@ -1342,28 +1366,27 @@ class DraftVisibilityTest(unittest.IsolatedAsyncioTestCase):
             approved_id = approved.id
             unapproved_id = unapproved.id
 
-        with patch.object(course_bridge, "enging", engine):
-            with Session(engine) as db:
-                hits = course_bridge.search_nodes(db, user_id, None, "二叉搜索树")
-                self.assertEqual([title for title, _ in hits], ["已发布课 / 确认点"])
-                # 指定草稿课程：直接搜不到、大纲也拿不到
-                self.assertEqual(
-                    course_bridge.search_nodes(db, user_id, str(draft_id), "二叉搜索树"), []
+        with patch.object(course_bridge, "enging", engine), Session(engine) as db:
+            hits = course_bridge.search_nodes(db, user_id, None, "二叉搜索树")
+            self.assertEqual([title for title, _ in hits], ["已发布课 / 确认点"])
+            # 指定草稿课程：直接搜不到、大纲也拿不到
+            self.assertEqual(
+                course_bridge.search_nodes(db, user_id, str(draft_id), "二叉搜索树"), []
+            )
+            self.assertIsNone(
+                course_bridge.agent_outline_text(db, user_id, str(draft_id))
+            )
+            # 已发布课程里的未确认节点也不能被 Agent 取到
+            self.assertIsNone(
+                course_bridge.unit_detail_text(
+                    db, user_id, str(published_id), str(unapproved_id)
                 )
-                self.assertIsNone(
-                    course_bridge.agent_outline_text(db, user_id, str(draft_id))
+            )
+            self.assertIsNotNone(
+                course_bridge.unit_detail_text(
+                    db, user_id, str(published_id), str(approved_id)
                 )
-                # 已发布课程里的未确认节点也不能被 Agent 取到
-                self.assertIsNone(
-                    course_bridge.unit_detail_text(
-                        db, user_id, str(published_id), str(unapproved_id)
-                    )
-                )
-                self.assertIsNotNone(
-                    course_bridge.unit_detail_text(
-                        db, user_id, str(published_id), str(approved_id)
-                    )
-                )
+            )
         engine.dispose()
 
 

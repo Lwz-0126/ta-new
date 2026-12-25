@@ -26,6 +26,11 @@ export default defineConfig(({ mode }) => {
     },
     test: {
       environment: "node",
+      // 测试固定使用纯前端演示环境，避免受本地 .env.local 切换真实后端的影响。
+      env: {
+        VITE_DEMO_MODE: "true",
+        VITE_AGENT_BACKEND: "false",
+      },
     },
     server: {
       port: 5173,

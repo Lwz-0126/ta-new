@@ -13,10 +13,11 @@ import type {
   NodeSummary,
   NodeUpdate,
   ResourceRef,
+  ReviewAllResult,
   ReviewStatus,
   UnitDetail,
 } from "@/types/index.ts";
-import { request, requestBlob } from "./client.ts";
+import { request } from "./client.ts";
 
 function draftsQuery(includeDrafts: boolean): string {
   return includeDrafts ? "?include_drafts=true" : "";
@@ -151,6 +152,32 @@ export async function reviewNode(
   });
 }
 
+/** 一键确认全部叶子知识点（章节分组在发布时自动确认）。 */
+export async function reviewAllNodes(courseId: string): Promise<ReviewAllResult> {
+  if (demoMode) {
+    const { demoOutline, reviewDemoNode } = await import("@/demo/courses.ts");
+    const leaves: NodeSummary[] = [];
+    const collect = (nodes: NodeSummary[]): void => {
+      for (const node of nodes) {
+        if (node.children.length === 0) {
+          leaves.push(node);
+        } else {
+          collect(node.children);
+        }
+      }
+    };
+    collect(demoOutline(courseId));
+    for (const leaf of leaves) {
+      reviewDemoNode(courseId, leaf.id, "approved");
+    }
+    return { approved: leaves.length };
+  }
+
+  return request<ReviewAllResult>(`/courses/${courseId}/review-all`, {
+    method: "POST",
+  });
+}
+
 export async function bindCourseResource(
   courseId: string,
   resourceId: string,
@@ -181,22 +208,6 @@ export async function bindNodeResource(
       method: "POST",
     },
   );
-}
-
-/** 导出审阅视图（纯文本 Markdown，需带登录态，所以走 blob）。 */
-export async function getKnowledgeMarkdown(
-  courseId: string,
-  includeDrafts = false,
-): Promise<string> {
-  if (demoMode) {
-    const { demoKnowledgeMarkdown } = await import("@/demo/courses.ts");
-    return demoKnowledgeMarkdown(courseId);
-  }
-
-  const blob = await requestBlob(
-    `/courses/${courseId}/knowledge.md${draftsQuery(includeDrafts)}`,
-  );
-  return blob.text();
 }
 
 /** 修改课程标题 / 简介（已发布课程要先撤回发布）。 */
