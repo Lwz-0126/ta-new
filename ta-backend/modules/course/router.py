@@ -31,6 +31,7 @@ from modules.course.schemas import (
     NodeSummary,
     NodeUpdate,
     ResourceRef,
+    ReviewAllResult,
     UnitDetail,
 )
 
@@ -168,6 +169,17 @@ def review_node(
     assert user.id is not None
     node = service.set_review(session, course_id, node_id, user.id, body.review_status)
     return service.node_detail(node)
+
+
+@router.post("/{course_id}/review-all")
+def review_all_nodes(
+    course_id: int, session: SessionDep, user: CurrentUser
+) -> ReviewAllResult:
+    """一键确认全部叶子知识点（章节分组不参与人工确认）。"""
+    assert user.id is not None
+    return ReviewAllResult(
+        approved=service.approve_all_nodes(session, course_id, user.id)
+    )
 
 
 @router.get("/{course_id}/resources")

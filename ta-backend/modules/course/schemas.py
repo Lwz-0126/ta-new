@@ -147,3 +147,7 @@ class BindResult(BaseModel):
 
 class DeleteResult(BaseModel):
     deleted: bool = True
+
+
+class ReviewAllResult(BaseModel):
+    approved: int

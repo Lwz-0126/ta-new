@@ -71,11 +71,12 @@ PPTX 图表/SmartArt/讲稿备注/页眉页脚过滤，PDF 重复页眉页脚与
 前端已补：课程与资料列表的搜索 / 加载更多；审阅页可编辑节点的先修、同层排序与主要来源资料。
 审阅页左侧改为按章节分组的树：章/节只是分组，只有叶子知识点可点开右侧详情；发布只校验叶子知识点的
 确认状态，章节在发布时自动确认；审阅进度和 `knowledge.md` 统计只计算叶子知识点。
+审阅页支持「一键确认全部」叶子知识点（二次确认）；接口 `POST /courses/{id}/review-all`，已发布课程需先撤回发布。
 生成草稿时模型会同时产出**难度、先修关系、资料定位**（后继由先修自动推导，资料定位落成
 `NodeResource.locator`）；生成模型可用 `GENERATION_MODEL` 单独指定（DeepSeek 当前最强是
 `deepseek-flash`，即 V4.1 Flash；单次超时 `GENERATION_TIMEOUT_SECONDS`，默认 180 秒）。
 新接口：`PATCH /courses/{id}`、`POST /courses/{id}/unpublish`、`PUT/GET /resources/{id}/file`、
-`PATCH /resources/{id}/fragments/{fid}`。
+`PATCH /resources/{id}/fragments/{fid}`、`POST /courses/{id}/review-all`。
 
 仍待处理：
 

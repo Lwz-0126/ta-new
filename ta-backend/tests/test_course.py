@@ -334,6 +334,34 @@ def test_publish_only_requires_leaf_units_and_auto_approves_chapters(client, aut
     assert outline[0]["children"][0]["review_status"] == "approved"
 
 
+def test_review_all_approves_leaf_nodes_and_allows_publish(client, auth):
+    headers = auth()
+    course_id = create_course(client, headers)
+    chapter_a = create_node(client, headers, course_id, title="第 1 章")
+    create_node(client, headers, course_id, title="知识点 A", parent_id=chapter_a["id"])
+    create_node(client, headers, course_id, title="知识点 B", parent_id=chapter_a["id"])
+    chapter_b = create_node(client, headers, course_id, title="第 2 章")
+    create_node(client, headers, course_id, title="知识点 C", parent_id=chapter_b["id"])
+
+    response = client.post(f"/courses/{course_id}/review-all", headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.json()["approved"] == 3
+
+    outline = client.get(
+        f"/courses/{course_id}/outline", headers=headers, params=ADMIN
+    ).json()
+    leaves = outline[0]["children"] + outline[1]["children"]
+    assert all(item["review_status"] == "approved" for item in leaves)
+
+    published = client.post(f"/courses/{course_id}/publish", headers=headers)
+    assert published.status_code == 200, published.text
+
+    # 发布后课程锁定，批量审阅也必须先撤回发布
+    locked = client.post(f"/courses/{course_id}/review-all", headers=headers)
+    assert locked.status_code == 400
+    assert locked.json()["code"] == "COURSE_PUBLISHED"
+
+
 def test_other_user_cannot_delete_course(client, auth):
     alice = auth("alice")
     bob = auth("bob")

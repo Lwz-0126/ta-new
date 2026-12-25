@@ -13,6 +13,7 @@ import type {
   NodeSummary,
   NodeUpdate,
   ResourceRef,
+  ReviewAllResult,
   ReviewStatus,
   UnitDetail,
 } from "@/types/index.ts";
@@ -148,6 +149,32 @@ export async function reviewNode(
   return request<NodeDetail>(`/courses/${courseId}/nodes/${nodeId}/review`, {
     method: "PATCH",
     body: { review_status: reviewStatus },
+  });
+}
+
+/** 一键确认全部叶子知识点（章节分组在发布时自动确认）。 */
+export async function reviewAllNodes(courseId: string): Promise<ReviewAllResult> {
+  if (demoMode) {
+    const { demoOutline, reviewDemoNode } = await import("@/demo/courses.ts");
+    const leaves: NodeSummary[] = [];
+    const collect = (nodes: NodeSummary[]): void => {
+      for (const node of nodes) {
+        if (node.children.length === 0) {
+          leaves.push(node);
+        } else {
+          collect(node.children);
+        }
+      }
+    };
+    collect(demoOutline(courseId));
+    for (const leaf of leaves) {
+      reviewDemoNode(courseId, leaf.id, "approved");
+    }
+    return { approved: leaves.length };
+  }
+
+  return request<ReviewAllResult>(`/courses/${courseId}/review-all`, {
+    method: "POST",
   });
 }
 

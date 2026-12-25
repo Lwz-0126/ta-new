@@ -459,9 +459,16 @@ export function publishDemoCourse(courseId: string): CoursePublic {
     throw new Error("课程还没有任何知识点，不能发布");
   }
 
-  const pending = nodes.filter((node) => (reviewState.get(node.id) ?? "draft") !== "approved");
+  // 与服务端一致：章 / 节只是分组，只检查叶子知识点是否确认。
+  const leaves = nodes.filter((node) => node.children.length === 0);
+  const pending = leaves.filter((node) => (reviewState.get(node.id) ?? "draft") !== "approved");
   if (pending.length > 0) {
     throw new Error(`还有 ${pending.length} 条知识未确认，确认完再发布`);
+  }
+  for (const node of nodes) {
+    if (node.children.length > 0) {
+      reviewState.set(node.id, "approved");
+    }
   }
   detail.status = "published";
   const summary = localCourses.find((course) => course.id === courseId);
@@ -540,4 +547,3 @@ export function demoKnowledgeMarkdown(courseId: string): string {
   }
   return lines.join("\n") + "\n";
 }
-

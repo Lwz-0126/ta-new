@@ -326,6 +326,11 @@ def create_node(
     return node
 
 
+def _leaf_nodes(nodes: list[KnowledgeNode]) -> list[KnowledgeNode]:
+    parent_ids = {node.parent_id for node in nodes if node.parent_id is not None}
+    return [node for node in nodes if node.id not in parent_ids]
+
+
 def set_review(
     session: Session,
     course_id: int,
@@ -341,6 +346,19 @@ def set_review(
     session.commit()
     session.refresh(node)
     return node
+
+
+def approve_all_nodes(session: Session, course_id: int, owner_id: int) -> int:
+    """一键确认全部叶子知识点（章 / 节只是分组，不参与人工确认）。"""
+    course = get_owned_course(session, course_id, owner_id)
+    _ensure_editable(course)
+    nodes = list_nodes(session, course_id)
+    leaves = _leaf_nodes(nodes)
+    for node in leaves:
+        node.review_status = ReviewStatus.APPROVED.value
+        session.add(node)
+    session.commit()
+    return len(leaves)
 
 
 def update_node(

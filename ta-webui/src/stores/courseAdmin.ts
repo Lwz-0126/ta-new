@@ -13,6 +13,7 @@ import {
   getOutline,
   getUnit,
   publishCourse,
+  reviewAllNodes,
   reviewNode,
   unbindCourseResource,
   unbindNodeResource,
@@ -158,6 +159,21 @@ export const useCourseAdminStore = defineStore("courseAdmin", () => {
       }
     } catch (cause) {
       error.value = errorMessage(cause);
+    } finally {
+      saving.value = false;
+    }
+  }
+
+  async function approveAll(courseId: string): Promise<number | null> {
+    saving.value = true;
+    error.value = null;
+    try {
+      const result = await reviewAllNodes(courseId);
+      await refreshOutline(courseId);
+      return result.approved;
+    } catch (cause) {
+      error.value = errorMessage(cause);
+      return null;
     } finally {
       saving.value = false;
     }
@@ -406,6 +422,7 @@ export const useCourseAdminStore = defineStore("courseAdmin", () => {
     load,
     selectNode,
     toggleReview,
+    approveAll,
     addNode,
     bindResource,
     saveNode,

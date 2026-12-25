@@ -119,6 +119,7 @@ scripts/                 开发期工具脚本，应用运行时不导入
 | POST | `/courses/{id}/nodes` | 新增章或知识点（已发布课程需先撤回发布） |
 | PATCH | `/courses/{id}/nodes/{node_id}` | 编辑节点；修改已确认节点会自动退回待确认 |
 | PATCH | `/courses/{id}/nodes/{node_id}/review` | 审阅：draft / approved |
+| POST | `/courses/{id}/review-all` | 一键确认全部叶子知识点（不改变已发布课程，需先撤回发布） |
 | POST | `/courses/{id}/generate` | 用一份已解析资料让模型生成知识树草稿（含难度、先修关系、资料定位；全部 draft） |
 | POST | `/courses/{id}/publish` | 发布课程：只检查叶子知识点是否确认；章/节作为分组在发布时自动确认（空课程不能发布） |
 | POST | `/courses/{id}/unpublish` | 撤回发布：回到草稿，可以继续修改 |
