@@ -1,13 +1,17 @@
 .venv/
 __pycache__/
 .ruff_cache/
+# 共享的课程数据库随仓库分发，其余数据库文件仍是本地运行产物
 *.db
+!ta.db
 .env
 .env.*
 !.env.example
 build/
 dist/
-storage/
+# 共享的上传资料随仓库分发，其他运行期存储不提交
+storage/*
+!storage/resources/
 tests/.runtime/
 # pytest 运行期目录（含受限环境下创建失败的残留）
 .pytest_cache/
