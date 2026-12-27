@@ -161,6 +161,23 @@ def get_owned_course(session: Session, course_id: int, owner_id: int) -> Course:
     return course
 
 
+def get_readable_course(
+    session: Session, course_id: int, owner_id: int, include_drafts: bool = False
+) -> tuple[Course, bool]:
+    """读接口：已发布课程对所有登录用户可见；草稿仍仅所有者可见。
+
+    返回 (course, effective_include_drafts)：非所有者恒为 False，避免借管理端视角
+    看到别人课程里未确认的知识点。
+    """
+    course = session.get(Course, course_id)
+    if course is None:
+        raise CourseNotFound()
+    is_owner = course.owner_id == owner_id
+    if not is_owner and course.status != CourseStatus.PUBLISHED.value:
+        raise CourseNotFound()
+    return course, include_drafts and is_owner
+
+
 def list_courses(
     session: Session,
     owner_id: int,
@@ -169,10 +186,11 @@ def list_courses(
     limit: int | None = None,
     include_drafts: bool = False,
 ) -> list[Course]:
-    """列出我的课程（新到旧）；默认只返回已发布课程，管理端传 include_drafts 看全部。"""
-    statement = select(Course).where(Course.owner_id == owner_id)
-    if not include_drafts:
-        statement = statement.where(Course.status == CourseStatus.PUBLISHED.value)
+    """列出课程（新到旧）：默认全员可见的已发布课程；管理端传 include_drafts 只看自己的全部。"""
+    if include_drafts:
+        statement = select(Course).where(Course.owner_id == owner_id)
+    else:
+        statement = select(Course).where(Course.status == CourseStatus.PUBLISHED.value)
     keyword = q.strip()
     if keyword:
         statement = statement.where(
@@ -621,8 +639,10 @@ def outline(
     session: Session, course_id: int, owner_id: int, include_drafts: bool = False
 ) -> list[NodeSummary]:
     """L1/L2 大纲树：只有 id、标题、摘要、难度、审阅状态。"""
-    course = get_owned_course(session, course_id, owner_id)
-    nodes = _visible_nodes(course, list_nodes(session, course_id), include_drafts)
+    course, readable_drafts = get_readable_course(
+        session, course_id, owner_id, include_drafts
+    )
+    nodes = _visible_nodes(course, list_nodes(session, course_id), readable_drafts)
     grouped = _children_map(nodes)
 
     def walk(parent_id: int | None) -> list[NodeSummary]:
@@ -673,8 +693,12 @@ def unit_detail(
     owner_id: int,
     include_drafts: bool = False,
 ) -> UnitDetail:
-    course = get_owned_course(session, course_id, owner_id)
-    nodes = _visible_nodes(course, list_nodes(session, course_id), include_drafts)
+    course, readable_drafts = get_readable_course(
+        session, course_id, owner_id, include_drafts
+    )
+    nodes = _visible_nodes(
+        course, list_nodes(session, course_id), readable_drafts
+    )
     visible_ids = {node.id for node in nodes if node.id is not None}
     node = get_node(session, course_id, node_id)
     if node.id not in visible_ids:
@@ -844,8 +868,10 @@ def course_resources(
     session: Session, course_id: int, owner_id: int, include_drafts: bool = False
 ) -> list[ResourceRef]:
     """课程级绑定的资料列表（不带定位）。"""
-    course = get_owned_course(session, course_id, owner_id)
-    _visible_course(course, include_drafts)
+    course, readable_drafts = get_readable_course(
+        session, course_id, owner_id, include_drafts
+    )
+    _visible_course(course, readable_drafts)
     links = session.exec(
         select(CourseResource).where(CourseResource.course_id == course_id)
     ).all()
@@ -862,6 +888,8 @@ def agent_outline(
     session: Session, course_id: int, owner_id: int, include_drafts: bool = False
 ) -> str:
     """给 Agent 的精简大纲：默认只给已发布课程里已确认的知识点。"""
-    course = get_owned_course(session, course_id, owner_id)
-    nodes = _visible_nodes(course, list_nodes(session, course_id), include_drafts)
+    course, readable_drafts = get_readable_course(
+        session, course_id, owner_id, include_drafts
+    )
+    nodes = _visible_nodes(course, list_nodes(session, course_id), readable_drafts)
     return markdown.render_outline_for_agent(course, nodes)

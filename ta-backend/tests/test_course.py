@@ -139,6 +139,50 @@ def test_other_user_cannot_read_course(client, auth):
     assert response.json()["code"] == "COURSE_NOT_FOUND"
 
 
+def test_published_course_is_readable_by_other_users_but_not_editable(client, auth):
+    alice = auth("alice")
+    bob = auth("bob")
+    course_id = create_course(client, alice, title="共享课程")
+    chapter = create_node(client, alice, course_id, title="第 1 章")
+    unit = create_node(client, alice, course_id, title="数组", parent_id=chapter["id"], content_md="正文")
+
+    assert client.post(f"/courses/{course_id}/review-all", headers=alice).status_code == 200
+    assert client.post(f"/courses/{course_id}/publish", headers=alice).status_code == 200
+
+    listing = client.get("/courses", headers=bob).json()
+    assert any(item["id"] == course_id for item in listing)
+
+    detail = client.get(f"/courses/{course_id}", headers=bob)
+    assert detail.status_code == 200
+    assert detail.json()["title"] == "共享课程"
+
+    outline = client.get(f"/courses/{course_id}/outline", headers=bob)
+    assert outline.status_code == 200
+    assert any(node["id"] == unit["id"] for node in outline.json()[0]["children"])
+
+    unit_detail = client.get(f"/courses/{course_id}/units/{unit['id']}", headers=bob)
+    assert unit_detail.status_code == 200
+    assert unit_detail.json()["content_md"] == "正文"
+
+    resources = client.get(f"/courses/{course_id}/resources", headers=bob)
+    assert resources.status_code == 200
+    assert resources.json() == []
+
+    # 管理端视角也不能用来窥探别人课程里的草稿内容
+    assert client.get(f"/courses/{course_id}", headers=bob, params=ADMIN).status_code == 200
+    assert client.get("/courses", headers=bob, params=ADMIN).json() == []
+
+    # 写操作仍严格限制所有者
+    for method, path, kwargs in [
+        ("patch", f"/courses/{course_id}", {"json": {"title": "篡改"}}),
+        ("post", f"/courses/{course_id}/unpublish", {}),
+        ("delete", f"/courses/{course_id}", {}),
+    ]:
+        response = getattr(client, method)(path, headers=bob, **kwargs)
+        assert response.status_code == 400
+        assert response.json()["code"] == "COURSE_NOT_FOUND"
+
+
 def test_delete_node_removes_subtree_and_prunes_prerequisites(client, auth):
     headers = auth()
     course_id = create_course(client, headers)

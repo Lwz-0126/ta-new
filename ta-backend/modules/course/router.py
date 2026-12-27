@@ -48,7 +48,7 @@ def list_courses(
         False, description="管理端为 true 时包含草稿/未发布课程；默认只返回已发布课程"
     ),
 ) -> list[CourseSummary]:
-    """当前用户的课程列表（含单元数与进度），支持关键词过滤与分页。"""
+    """已发布课程全员可见（含单元数与进度），草稿仅本人可见；支持关键词过滤与分页。"""
     assert user.id is not None
     return [
         service.course_summary(session, course, include_drafts=include_drafts)
@@ -79,8 +79,10 @@ def read_course(
 ) -> CourseDetail:
     """课程详情：标题、简介、状态和整棵知识树（章 -> 单元）。"""
     assert user.id is not None
-    course = service.get_owned_course(session, course_id, user.id)
-    return service.course_detail(session, course, include_drafts=include_drafts)
+    course, readable_drafts = service.get_readable_course(
+        session, course_id, user.id, include_drafts
+    )
+    return service.course_detail(session, course, include_drafts=readable_drafts)
 
 
 @router.patch("/{course_id}")
