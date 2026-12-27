@@ -94,6 +94,41 @@ TOOL_SCHEMAS: list[dict] = []
 TOOL_INFOS: list[ToolInfo] = []
 
 
+# ── 轻量意图闸：纯社交 / 闲聊输入不挂工具，从源头避免模型过度检索 ──
+# 保守策略：只挡明确不需要工具的短句与闲聊，其余一律保留全部工具，避免误伤课程问题。
+_NO_TOOL_EXACT = {
+    "你好", "您好", "嗨", "哈喽", "hi", "hello", "hey", "在吗", "在么",
+    "早上好", "上午好", "中午好", "下午好", "晚上好", "早",
+    "谢谢", "感谢", "多谢", "辛苦了", "再见", "拜拜", "bye",
+    "好的", "好", "嗯", "嗯嗯", "哦", "哦哦", "知道了", "明白", "收到",
+    "是的", "对", "ok", "yes", "?", "？", "!", "！", "...", "。",
+}
+_NO_TOOL_PATTERNS = (
+    re.compile(r"^(你好|您好|嗨|哈喽|hi|hello|hey)[呀啊呢哦啦\s，,。！!？?]*$", re.IGNORECASE),
+    re.compile(r"^(谢谢|感谢|多谢|辛苦了|再见|拜拜|bye)[呀啊呢哦啦老师\s，,。！!？?]*$", re.IGNORECASE),
+    re.compile(r"^(好的|嗯|哦|知道了|明白|收到|是的|对|ok)[呀啊呢哦啦\s，,。！!？?]*$", re.IGNORECASE),
+    re.compile(r"^[\s\W_]+$"),
+    re.compile(r"(讲个|来个|说个)(笑话|段子|脑筋急转弯|故事)"),
+    re.compile(r"(今天|明天|这周|周末).{0,6}(天气|气温|下雨|温度)"),
+    re.compile(r"^(你是谁|你叫什么|你能做什么|介绍一下你自己|你是什么模型)[呀啊呢哦啦\s，,。！!？?]*$"),
+    re.compile(r"(聊聊天|闲聊|随便聊聊|陪我聊)"),
+    re.compile(r"(帮我|给我).{0,8}(写|生成).{0,8}(请假条|辞职信|邮件|朋友圈|简历|作文|文案)"),
+)
+
+
+def needs_tools(user_text: str) -> bool:
+    """判断本轮输入是否可能需要工具；只拦截明确无需工具的社交 / 闲聊。"""
+    text = (user_text or "").strip()
+    if not text or text.lower() in _NO_TOOL_EXACT:
+        return False
+    return not any(pattern.search(text) for pattern in _NO_TOOL_PATTERNS)
+
+
+def tools_for_input(user_text: str) -> list[dict]:
+    """本轮下发给模型的工具清单；闲聊 / 问候返回空列表。"""
+    return TOOL_SCHEMAS if needs_tools(user_text) else []
+
+
 def register_tool(
     args_model: type[BaseModel],
     *,
@@ -258,10 +293,10 @@ class SearchArgs(BaseModel):
 
 @register_tool(SearchArgs, side_effect="read", timeout_ms=5_000)
 def search_course_materials(ctx: AgentContext, args: SearchArgs) -> str:
-    """按关键词检索当前课程的知识点与已解析资料。
+    """按关键词检索当前课程的知识点与已解析资料，课程资料检索的首选工具。
 
-    当学生询问具体课程概念、定义、例题，或需要引用教材原文时调用；
-    打招呼、学习方法咨询、与课程无关的问题不要调用。
+    仅当学生询问具体课程概念、定义、例题，或需要引用讲义时调用，一次通常足够；
+    纯问候、告别、致谢、一般常识、学习方法咨询、不依赖讲义的问题不要调用。
     检索范围由后端按当前用户与课程限定，模型不能跨用户或跨课程取资料。
     """
     keyword = args.keyword.strip().lower()
@@ -286,8 +321,8 @@ def search_course_materials(ctx: AgentContext, args: SearchArgs) -> str:
         return "\n".join(hits[:8])
     return (
         f"知识库中未找到与「{args.keyword}」匹配的知识点或讲义。"
-        "请如实说明没有检索到对应资料，不要编造教材原文、页码或出处；"
-        "可以提示学生上传课件并生成知识库，或换一个关键词再试。"
+        "请如实说明没有检索到对应资料，基于已有知识回答，不要编造教材原文、页码或出处；"
+        "可提示学生上传课件或确认章节，不要反复换关键词检索。"
     )
 
 
@@ -304,8 +339,9 @@ class FindFragmentArgs(BaseModel):
 def find_material_fragment(ctx: AgentContext, args: FindFragmentArgs) -> str:
     """按关键词检索已解析资料的原文切片，返回页码或时间轴定位。
 
-    当学生要引用讲义原文、题目出处或「第几页讲了什么」时调用；返回带定位的片段，
-    引用时请说明来自哪份资料的哪个位置。检索范围限定当前用户自己的资料。
+    仅在学生明确要引用讲义原文、题目出处或「第几页讲了什么」时调用；
+    search_course_materials 已给出足够内容时不要重复调用，也不要与它同时调用。
+    引用时请说明来自哪份资料的哪个位置；检索范围限定当前用户自己的资料。
     """
     try:
         with course_bridge.read_session() as session:
@@ -317,7 +353,7 @@ def find_material_fragment(ctx: AgentContext, args: FindFragmentArgs) -> str:
     if not hits:
         return (
             f"没有在已解析资料中找到与「{args.keyword}」相关的片段。"
-            "可以换个关键词，或改用 search_course_materials 查知识点。"
+            "请如实说明并基于已有知识回答，不要反复换关键词或换工具检索。"
         )
     return "\n".join(
         f"【{title}·{locator or '未标注页码'}】{snippet}"
@@ -584,10 +620,11 @@ class SearchLectureArgs(BaseModel):
 
 @register_tool(SearchLectureArgs, side_effect="read", timeout_ms=5_000)
 def search_lecture_docs(ctx: AgentContext, args: SearchLectureArgs) -> str:
-    """检索项目 PPT-Helper 目录里真实的 Markdown 讲义与文档。
+    """检索项目 PPT-Helper 目录里真实的 Markdown 讲义与文档，作为兜底检索。
 
-    当学生的问题涉及课程讲义原文、章节讲解或项目文档时调用；检索是本地文件读取，
-    不访问网络。若当前会话绑定了课程，结果会优先展示与课程相关的文档。
+    仅当 search_course_materials 与 find_material_fragment 都没有命中、
+    且问题确实需要项目讲义原文时才调用；不要作为首轮兜底与它们同时调用。
+    检索是本地文件读取，不访问网络；绑定课程时结果会优先展示相关文档。
     """
     if not _DECKS_DIR.is_dir():
         return "讲义目录不存在，暂时无法检索课件。"
@@ -617,7 +654,7 @@ def search_lecture_docs(ctx: AgentContext, args: SearchLectureArgs) -> str:
         hits.append((f"[{'课程相关' if relevance == 0 else '文档'}] {title}", snippet))
 
     if not hits:
-        return f"没有在讲义中找到与「{args.keyword}」相关的内容，可以换个关键词再试。"
+        return f"没有在讲义中找到与「{args.keyword}」相关的内容。请如实说明，不要反复检索。"
     hits.sort(key=lambda item: item[0])
     return "\n\n".join(f"{title}：{snippet}" for title, snippet in hits[:5])
 

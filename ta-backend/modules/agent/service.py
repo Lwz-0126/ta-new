@@ -44,7 +44,7 @@ from modules.agent.schemas import (
     SessionInfo,
     ToolRun,
 )
-from modules.agent.tools import TOOL_SCHEMAS, ToolResult, execute_tool
+from modules.agent.tools import ToolResult, execute_tool, tools_for_input
 
 logger = logging.getLogger(__name__)
 
@@ -944,16 +944,21 @@ async def _create_response(
     pending_input: str | list[dict],
     replay_input: list[dict],
     previous_response_id: str | None,
+    tools: list[dict],
     stream: bool,
 ):
-    """统一封装模型调用：任意轮次的 response_id 失效都能用完整上下文重放一次。"""
+    """统一封装模型调用：任意轮次的 response_id 失效都能用完整上下文重放一次。
+
+    tools 在整轮工具循环里保持同一份清单（首轮由 tools_for_input 决定），
+    以免 function_call_output 回传时工具定义与上游调用不一致。
+    """
     full_history = _full_history_mode()
     payload = {
         "model": ctx.model or _resolve_model(None),
         "instructions": ctx.instructions,
         "input": pending_input,
         "previous_response_id": None if full_history else previous_response_id,
-        "tools": TOOL_SCHEMAS,
+        "tools": tools,
         "parallel_tool_calls": False,
         # previous_response_id 依赖模型侧保留响应；full 模式每轮自带完整上下文，无需 store。
         "store": not full_history,
@@ -984,6 +989,7 @@ async def run_agent_once(
     stats = stats if stats is not None else RunStats()
 
     full_history = _full_history_mode()
+    tools = tools_for_input(user_text)
     pending_input: str | list[dict] = (
         _replay_input(ctx, user_text) if full_history else user_text
     )
@@ -999,6 +1005,7 @@ async def run_agent_once(
                 pending_input=pending_input,
                 replay_input=base_replay,
                 previous_response_id=response_id,
+                tools=tools,
                 stream=False,
             )
         except OpenAIError as exc:
@@ -1060,6 +1067,7 @@ async def run_agent_stream(
     stats = stats if stats is not None else RunStats()
 
     full_history = _full_history_mode()
+    tools = tools_for_input(user_text)
     pending_input: str | list[dict] = (
         _replay_input(ctx, user_text) if full_history else user_text
     )
@@ -1074,6 +1082,7 @@ async def run_agent_stream(
                 pending_input=pending_input,
                 replay_input=base_replay,
                 previous_response_id=response_id,
+                tools=tools,
                 stream=True,
             )
         except OpenAIError as exc:

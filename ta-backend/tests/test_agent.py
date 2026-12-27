@@ -1049,8 +1049,9 @@ class AgentServiceTest(unittest.IsolatedAsyncioTestCase):
         run = self.db.exec(select(AgentRun)).one()
         self.assertEqual(run.status, "completed")
         self.assertEqual(run.total_tokens, 30)
-        self.assertEqual(run.prompt_version, "tutor.system.v5")
+        self.assertEqual(run.prompt_version, "tutor.system.v6")
         self.assertIn("苏格拉底", run.prompt_text)
+        self.assertIn("检索优先级", run.prompt_text)
         self.assertEqual(len(run.prompt_hash), 64)
         self.assertIn("search_course_materials", run.tools_json)
 
@@ -1388,6 +1389,67 @@ class DraftVisibilityTest(unittest.IsolatedAsyncioTestCase):
                 )
             )
         engine.dispose()
+
+
+class ToolIntentGateTest(unittest.IsolatedAsyncioTestCase):
+    """轻量意图闸：社交/闲聊不挂工具，课程与计算问题保留全部工具。"""
+
+    def test_tools_for_input(self) -> None:
+        for text in [
+            "你好", "你好呀！", "谢谢老师", "再见", "？", "???", "嗯嗯",
+            "讲个笑话", "今天天气怎么样", "你是谁", "随便聊聊", "帮我写个请假条",
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(tools.tools_for_input(text), [])
+
+        for text in [
+            "第3章有哪些隔离级别？", "环形队列的特点", "数组是什么？",
+            "2**10 + sqrt(16) 等于多少", "我之前问过什么", "大数据概念",
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(tools.tools_for_input(text), tools.TOOL_SCHEMAS)
+
+    async def test_greeting_payload_has_no_tools(self) -> None:
+        fake = FakeClient([FakeResponse([], "你好，我是小教。", "resp_greet")])
+        ctx = AgentContext(user_id=1, run_id="run-greet")
+        with patch.object(service, "client", fake):
+            reply = await service.run_agent_once("你好", ctx)
+        self.assertEqual(reply, "你好，我是小教。")
+        self.assertEqual(fake.responses.calls[0]["tools"], [])
+
+    async def test_stream_greeting_payload_has_no_tools(self) -> None:
+        class RecordingStreamResponses:
+            def __init__(self) -> None:
+                self.calls: list[dict] = []
+
+            async def create(self, **kwargs) -> FakeStream:
+                self.calls.append(kwargs)
+                return FakeStream(
+                    [
+                        FakeEvent(type="response.output_text.delta", delta="你好！"),
+                        FakeEvent(type="response.completed", response=FakeStreamResponse()),
+                    ]
+                )
+
+        class RecordingStreamClient:
+            def __init__(self) -> None:
+                self.responses = RecordingStreamResponses()
+
+        fake = RecordingStreamClient()
+        ctx = AgentContext(user_id=1, run_id="run-greet-stream")
+        with patch.object(service, "client", fake):
+            events = [
+                ev async for ev in service.run_agent_stream("你好呀", ctx)
+            ]
+        self.assertEqual(events[-1]["event"], "run.completed")
+        self.assertEqual(fake.responses.calls[0]["tools"], [])
+
+    async def test_course_question_payload_keeps_tools(self) -> None:
+        fake = FakeClient([FakeResponse([], "隔离级别有四种。", "resp_course")])
+        ctx = AgentContext(user_id=1, run_id="run-course")
+        with patch.object(service, "client", fake):
+            await service.run_agent_once("第3章有哪些隔离级别？", ctx)
+        self.assertEqual(fake.responses.calls[0]["tools"], tools.TOOL_SCHEMAS)
 
 
 if __name__ == "__main__":
