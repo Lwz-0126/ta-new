@@ -74,10 +74,6 @@ class Settings(BaseSettings):
     agent_allow_external_tools: bool = False
     agent_allow_paid_tools: bool = False
 
-    # 联网搜索工具：tavily / serper，需同时配置 API Key 才会真正发请求。
-    search_provider: str = "tavily"
-    search_api_key: str | None = None
-
     # ── 语音服务（云端 Fish Speech + faster-whisper，经本机 SSH 隧道访问）──
     # 本地模型和云端接口形状一致，换机器只改这两个地址。
     speech_tts_url: str = "http://127.0.0.1:25770"

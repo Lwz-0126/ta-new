@@ -11,32 +11,23 @@ JSON」，真正校验和执行的是后端。所以这里把「给模型的工�
 4. 身份信息只从后端传入的 ctx 拿，模型只填业务参数，不能指定 user_id；
 5. 同步工具（查库、读文件等阻塞 I/O）统一丢进线程池执行，避免拖住整个事件循环。
 
-工具函数分两类：纯计算的 async 工具（如 web_search 内部已用 to_thread）直接 await；
-查库/读文件的同步工具由 execute_tool 调用 asyncio.to_thread，从而不阻塞其他会话。
+工具函数都是同步的查库/本地计算，由 execute_tool 调用 asyncio.to_thread，
+从而不阻塞其他会话；未来若加入 async 工具，execute_tool 也会直接 await。
 """
 
 import asyncio
 import inspect
-import json
 import logging
 import math
 import re
-import statistics
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
 
 from pydantic import BaseModel, Field, ValidationError
-from sqlmodel import Session, select
 
 from core.config import settings
-from core.database import enging
-from modules.agent import course_bridge
-from modules.agent.models import AgentSession
+from modules.agent import course_bridge, mastery
 from modules.agent.schemas import AgentContext, ToolInfo, ToolSideEffect
 
 logger = logging.getLogger(__name__)
@@ -393,6 +384,33 @@ def get_learning_path(ctx: AgentContext, args: LearningPathArgs) -> str:
     return path
 
 
+class LearnerProgressArgs(BaseModel):
+    node_id: str = Field(
+        min_length=1,
+        max_length=64,
+        description="知识点 id（数字字符串），可从当前学习上下文或课程大纲获取",
+    )
+
+
+@register_tool(LearnerProgressArgs, side_effect="read", timeout_ms=3_000)
+def get_learner_progress(ctx: AgentContext, args: LearnerProgressArgs) -> str:
+    """查看当前学生对某个知识点的掌握度与作答评估记录。
+
+    当学生问「我这部分掌握得怎么样」「之前练习答对了吗」或需要据此调整讲解深度时调用；
+    身份只从后端 ctx 取，模型不能指定其他用户。
+    """
+    real_node = course_bridge.parse_real_id(args.node_id)
+    if real_node is None:
+        raise ToolUserError("请提供知识点的数字 id，例如 7。")
+    try:
+        with course_bridge.read_session() as session:
+            text = mastery.mastery_text(session, ctx.user_id, real_node)
+    except Exception as exc:  # noqa: BLE001 - 工具降级
+        logger.warning("查询学习掌握度失败：%s", _redact(f"{type(exc).__name__}: {exc}"))
+        return "暂时无法读取学习掌握度，请基于已有信息继续引导。"
+    return text or "该知识点暂无作答评估记录，可以先用一道小题摸底。"
+
+
 # ── 实用计算工具：纯本地执行，无外部依赖 ──────────────────────────────
 class CalculateArgs(BaseModel):
     expression: str = Field(
@@ -528,237 +546,3 @@ def calculate(ctx: AgentContext, args: CalculateArgs) -> str:
     if isinstance(value, float) and not math.isfinite(value):
         raise ToolUserError("计算结果不是有限数（可能除零或数值溢出），请检查表达式。")
     return f"{args.expression.strip()} = {value}"
-
-
-class StatisticsArgs(BaseModel):
-    values: str = Field(
-        min_length=1,
-        max_length=1000,
-        description="逗号分隔的数字，如 78,85,90,66,72",
-    )
-
-
-@register_tool(StatisticsArgs, side_effect="read", timeout_ms=2_000)
-def describe_data(ctx: AgentContext, args: StatisticsArgs) -> str:
-    """描述性统计：给定一组数字，返回个数、均值、中位数、标准差、最值、总和与极差。
-
-    当学生需要分析成绩分布、实验数据或题目得分时调用；数据用逗号分隔。
-    """
-    parts = [part.strip() for part in args.values.replace("，", ",").split(",")]
-    try:
-        numbers = [float(part) for part in parts if part]
-    except ValueError:
-        raise ToolUserError(
-            "数据格式不对：请用逗号分隔的数字，例如 78,85,90,66,72。"
-        ) from None
-    if not numbers:
-        raise ToolUserError("没有解析到任何数字，请检查输入。")
-
-    lines = [
-        f"数据个数：{len(numbers)}",
-        f"总和：{sum(numbers):.6g}",
-        f"均值：{statistics.mean(numbers):.6g}",
-        f"中位数：{statistics.median(numbers):.6g}",
-        f"总体标准差：{statistics.pstdev(numbers):.6g}" if len(numbers) > 1 else "总体标准差：0（仅一个数据点）",
-        f"最小值：{min(numbers):.6g}",
-        f"最大值：{max(numbers):.6g}",
-        f"极差：{max(numbers) - min(numbers):.6g}",
-    ]
-    return "统计结果：\n" + "\n".join(lines)
-
-
-class ConvertBaseArgs(BaseModel):
-    value: str = Field(min_length=1, max_length=64, description="要转换的数字字符串")
-    from_base: int = Field(ge=2, le=36, description="源进制，2 到 36")
-    to_base: int = Field(ge=2, le=36, description="目标进制，2 到 36")
-
-
-_DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-
-
-@register_tool(ConvertBaseArgs, side_effect="read", timeout_ms=2_000)
-def convert_base(ctx: AgentContext, args: ConvertBaseArgs) -> str:
-    """进制换算：在二进制、八进制、十进制、十六进制等 2-36 进制之间转换。
-
-    当学生问二进制/十六进制转换、位运算或补码表示时调用。
-    """
-    raw = args.value.strip().upper().removeprefix("0X").removeprefix("0B").removeprefix("0O")
-    try:
-        number = int(raw, args.from_base)
-    except ValueError:
-        raise ToolUserError(
-            f"「{args.value}」不是合法的 {args.from_base} 进制数，请检查输入。"
-        ) from None
-
-    if number == 0:
-        converted = "0"
-    else:
-        negative = number < 0
-        number = abs(number)
-        chunks: list[str] = []
-        while number:
-            number, remainder = divmod(number, args.to_base)
-            chunks.append(_DIGITS[remainder])
-        converted = ("-" if negative else "") + "".join(reversed(chunks))
-    return (
-        f"{args.value}（{args.from_base} 进制） = {converted}（{args.to_base} 进制）"
-        f"；十进制值为 {int(raw, args.from_base)}"
-    )
-
-
-# ── 项目数据工具：读真实讲义与当前用户会话 ────────────────────────────
-_DECKS_DIR = Path(__file__).resolve().parents[2].parent / "PPT-Helper" / "decks"
-
-
-class SearchLectureArgs(BaseModel):
-    keyword: str = Field(
-        min_length=1,
-        max_length=50,
-        description="要检索的讲义关键词，如 二叉搜索树、隔离级别",
-    )
-
-
-@register_tool(SearchLectureArgs, side_effect="read", timeout_ms=5_000)
-def search_lecture_docs(ctx: AgentContext, args: SearchLectureArgs) -> str:
-    """检索项目 PPT-Helper 目录里真实的 Markdown 讲义与文档，作为兜底检索。
-
-    仅当 search_course_materials 与 find_material_fragment 都没有命中、
-    且问题确实需要项目讲义原文时才调用；不要作为首轮兜底与它们同时调用。
-    检索是本地文件读取，不访问网络；绑定课程时结果会优先展示相关文档。
-    """
-    if not _DECKS_DIR.is_dir():
-        return "讲义目录不存在，暂时无法检索课件。"
-
-    keyword = args.keyword.strip().lower()
-    course = (ctx.course_id or "").lower()
-    hits: list[tuple[str, str]] = []
-
-    for path in sorted(_DECKS_DIR.glob("*.md")):
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        title = next(
-            (line.lstrip("# ").strip() for line in text.splitlines() if line.startswith("# ")),
-            path.stem,
-        )
-        if keyword not in text.lower() and keyword not in title.lower():
-            continue
-        # 截取关键词附近的片段，避免把整篇讲义塞进模型上下文。
-        lowered = text.lower()
-        position = max(lowered.find(keyword), 0)
-        start = max(0, position - 160)
-        snippet = text[start : start + 420].replace("\n", " ").strip()
-        # 课程相关文档排前面：文件名或正文出现 course_id 即视为相关。
-        relevance = 0 if course and course in lowered else 1
-        hits.append((f"[{'课程相关' if relevance == 0 else '文档'}] {title}", snippet))
-
-    if not hits:
-        return f"没有在讲义中找到与「{args.keyword}」相关的内容。请如实说明，不要反复检索。"
-    hits.sort(key=lambda item: item[0])
-    return "\n\n".join(f"{title}：{snippet}" for title, snippet in hits[:5])
-
-
-class RecentSessionsArgs(BaseModel):
-    limit: int = Field(ge=1, le=20, description="返回最近多少个会话，1 到 20")
-
-
-@register_tool(RecentSessionsArgs, side_effect="read", timeout_ms=3_000)
-def list_recent_sessions(ctx: AgentContext, args: RecentSessionsArgs) -> str:
-    """查看当前用户最近的教学会话标题、绑定模型与更新时间。
-
-    当学生问「我之前问过什么」「有哪些历史会话」「我的学习记录」时调用；
-    只能查到当前登录用户自己的会话，不会看到其他人的数据。
-    """
-    try:
-        with Session(enging) as db:
-            rows = db.exec(
-                select(AgentSession)
-                .where(AgentSession.user_id == ctx.user_id)
-                .order_by(AgentSession.updated_at.desc())  # type: ignore[union-attr]
-                .limit(args.limit)
-            ).all()
-            # 未命名会话是没发送过消息的空壳，不作为历史记录返回给模型。
-            items = [
-                (row.title, row.model, row.updated_at.isoformat())
-                for row in rows
-                if row.title and row.title.strip()
-            ]
-    except Exception as exc:  # noqa: BLE001 - 工具入口需把所有异常转成模型可读文本
-        logger.warning("查询历史会话失败：%s", exc)
-        return "暂时无法读取历史会话，请稍后再试。"
-
-    if not items:
-        return "你目前还没有历史会话。"
-    lines = [f"{index}. {title}（模型：{model or '默认'}，更新于 {updated}）"
-             for index, (title, model, updated) in enumerate(items, start=1)]
-    return "你的最近会话：\n" + "\n".join(lines)
-
-
-# ── 联网搜索：external 副作用，默认拒绝 ────────────────────────────────
-class WebSearchArgs(BaseModel):
-    query: str = Field(min_length=1, max_length=200, description="要搜索的问题或关键词")
-
-
-async def _http_post_json(url: str, payload: dict, headers: dict) -> dict:
-    """在线程池里发 POST，避免阻塞事件循环。"""
-    def post() -> dict:
-        request = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json", **headers},
-            method="POST",
-        )
-        with urllib.request.urlopen(request, timeout=6) as response:
-            return json.loads(response.read().decode("utf-8"))
-
-    return await asyncio.to_thread(post)
-
-
-@register_tool(WebSearchArgs, side_effect="external", timeout_ms=10_000)
-async def web_search(ctx: AgentContext, args: WebSearchArgs) -> str:
-    """联网搜索最新资料，返回标题、链接与摘要。
-
-    当学生问到讲义之外的实时信息、最新政策或需要外部事实时调用；
-    题目本身能靠课程讲义回答时不要调用。需要服务端配置搜索 API Key。
-    """
-    provider = (settings.search_provider or "").lower().strip()
-    api_key = (settings.search_api_key or "").strip()
-    if not api_key:
-        return (
-            "联网搜索未启用：服务端尚未配置 SEARCH_API_KEY。"
-            "请基于课程讲义和已有知识回答，或说明暂时无法查询最新资料。"
-        )
-
-    query = args.query.strip()
-    try:
-        if provider == "tavily":
-            data = await _http_post_json(
-                "https://api.tavily.com/search",
-                {"api_key": api_key, "query": query, "max_results": 5, "search_depth": "basic"},
-                {},
-            )
-            results = data.get("results", [])
-            lines = [
-                f"- {item.get('title', '无标题')}：{item.get('content', '')}（{item.get('url', '')}）"
-                for item in results[:5]
-            ]
-        elif provider == "serper":
-            data = await _http_post_json(
-                "https://google.serper.dev/search",
-                {"q": query, "num": 5},
-                {"X-API-KEY": api_key},
-            )
-            lines = [
-                f"- {item.get('title', '无标题')}：{item.get('snippet', '')}（{item.get('link', '')}）"
-                for item in data.get("organic", [])[:5]
-            ]
-        else:
-            return f"未知的搜索服务 {provider!r}，请检查 SEARCH_PROVIDER 配置。"
-    except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError) as exc:
-        logger.warning("联网搜索失败：%s", _redact(str(exc)))
-        return "联网搜索暂时不可用，请基于已有知识继续回答，不要暴露内部错误。"
-
-    if not lines:
-        return f"没有找到与「{query}」相关的结果。"
-    return f"搜索「{query}」的结果：\n" + "\n".join(lines)

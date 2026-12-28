@@ -16,7 +16,7 @@ flowchart LR
 ## 仓库结构
 
 - [`ta-backend/`](ta-backend/README.md) — 后端服务：负责认证鉴权、学习资料解析、课程管理、教学智能体编排与语音服务对接
-- [`ta-webui/`](ta-webui/README.md) — 前端应用：面向学习者与教师的交互界面，内置可离线体验的演示模式
+- [`ta-webui/`](ta-webui/README.md) — 前端应用：面向学习者与教师的交互界面，已切换为真实后端联调（离线演示模式默认关闭）
 - [`PPT-Helper/`](PPT-Helper/decks/) — 文档中心：存放全项目架构设计、各模块实现方案与团队协作指南，支持本地幻灯片浏览
 
 ## 快速开始
@@ -51,7 +51,7 @@ cd ta-webui
 pnpm install && pnpm dev  # 默认监听 http://localhost:5173
 ```
 
-> 前端默认使用离线演示数据；如需前后端联调或查看更多命令与配置说明，请参考 [`ta-webui/README.md`](ta-webui/README.md) 与 [`ta-backend/README.md`](ta-backend/README.md)。
+> 前端默认连接真实后端（`VITE_DEMO_MODE=false`，接口地址 `http://127.0.0.1:3000`）；如需调整代理端口或查看更多命令与配置说明，请参考 [`ta-webui/README.md`](ta-webui/README.md) 与 [`ta-backend/README.md`](ta-backend/README.md)。
 
 ## 模块进度与延伸阅读
 
@@ -61,8 +61,8 @@ pnpm install && pnpm dev  # 默认监听 http://localhost:5173
 | --- | --- | --- |
 | 项目总览 | — | [`overview.md`](PPT-Helper/decks/overview.md) |
 | 后端底座与认证 (`core` + `auth`) | 已实现 | [`ta-backend/README.md`](ta-backend/README.md) · [`intro.md`](PPT-Helper/decks/intro.md) |
-| 前端应用 (`ta-webui`) | 原型与分层就绪 | [`ta-webui/README.md`](ta-webui/README.md) · [`intro-webui.md`](PPT-Helper/decks/intro-webui.md) |
-| 资料解析与课程知识表 (`resource` / `course`) | MVP 已实现（分支 feat/course-resource） | [`course-resource.md`](PPT-Helper/decks/course-resource.md) |
-| 智能体 (`agent`) | MVP 已实现（持久化 / 工具循环 / SSE），持续迭代 | [`agent.md`](PPT-Helper/decks/agent.md) |
-| 语音交互 (`speech`) | 待开发 | [`speech.md`](PPT-Helper/decks/speech.md) · [`cluster-guide.md`](PPT-Helper/decks/cluster-guide.md) |
+| 前端应用 (`ta-webui`) | 主要页面已实现，已切真实后端 | [`ta-webui/README.md`](ta-webui/README.md) · [`intro-webui.md`](PPT-Helper/decks/intro-webui.md) |
+| 资料解析与课程知识表 (`resource` / `course`) | 已实现（多格式解析、审阅闸门、已发布课程全员可读） | [`course-resource.md`](PPT-Helper/decks/course-resource.md) |
+| 智能体 (`agent`) | 已实现：真实知识库检索、10 个注册工具、意图闸、SSE 流式、模型原地切换、会话/消息/运行/掌握度四表、作答评估闭环 | [`agent.md`](PPT-Helper/decks/agent.md) |
+| 语音交互 (`speech`) | 前后端接口与页面已实现；真实合成/转写需连通云端 GPU 隧道 | [`speech.md`](PPT-Helper/decks/speech.md) · [`cluster-guide.md`](PPT-Helper/decks/cluster-guide.md) |
 | Git 分支流与团队协作规范 | — | [`git-collab.md`](PPT-Helper/decks/git-collab.md) |

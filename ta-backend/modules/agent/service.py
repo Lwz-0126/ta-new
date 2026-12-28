@@ -22,11 +22,13 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 
 from openai import OpenAIError
+from pydantic import ValidationError
 from sqlmodel import Session, delete, select
 
 from core.config import settings
 from core.errors import ServiceError
 from core.llm import client
+from modules.agent import course_bridge, mastery
 from modules.agent.models import (
     AgentMessage,
     AgentRun,
@@ -40,6 +42,8 @@ from modules.agent.schemas import (
     ChatMessage,
     MessageReply,
     ModelInfo,
+    PracticeEvaluateResult,
+    PracticeEvaluation,
     RunSummary,
     SessionInfo,
     ToolRun,
@@ -91,6 +95,12 @@ class AgentModelNotAllowed(ServiceError):
 class AgentEmptyMessage(ServiceError):
     code = "AGENT_EMPTY_MESSAGE"
     default_detail = "消息不能为空"
+
+
+class AgentPracticeNodeNotFound(ServiceError):
+    code = "AGENT_PRACTICE_NODE_NOT_FOUND"
+    default_detail = "知识点不存在或暂不可访问"
+    status_code = 404
 
 
 class AgentInternalError(ServiceError):
@@ -1167,3 +1177,93 @@ async def run_agent_stream(
         )
 
     raise AgentTurnLimitError()
+
+
+# ── 学情闭环：作答评估（模型只判定，后端按规则落库）────────────────────
+_PRACTICE_EVAL_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verdict": {"type": "string", "enum": ["correct", "partial", "incorrect"]},
+        "feedback": {"type": "string"},
+    },
+    "required": ["verdict", "feedback"],
+    "additionalProperties": False,
+}
+
+_PRACTICE_EVAL_INSTRUCTIONS = """你是计算机课程助教的作答评估器。
+根据题目、参考知识点和学生作答，判断学生是否答对，并给出一句简短、鼓励式的教学反馈。
+
+判定标准：
+- correct：核心概念与关键步骤都正确；
+- partial：方向对但遗漏关键点或表述不完整；
+- incorrect：核心概念错误或答非所问。
+
+只输出符合给定 JSON Schema 的对象，不要输出其他文字、Markdown 或解释。
+反馈不超过 150 字，用中文，指出具体对在哪/错在哪，并给一句下一步建议。"""
+
+
+def _parse_practice_evaluation(raw: str) -> PracticeEvaluation:
+    """解析模型评估输出；兼容 json_schema 直出与代码块包裹两种情况。"""
+    text = (raw or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.MULTILINE).strip()
+    try:
+        data = json.loads(text)
+        return PracticeEvaluation.model_validate(data)
+    except (ValueError, ValidationError) as exc:
+        logger.warning("作答评估输出无法解析：%s", _redact(str(exc)))
+        raise AgentModelError("作答评估返回格式不正确，请重试") from exc
+
+
+async def evaluate_practice(
+    db: Session,
+    session_id: str,
+    user_id: int,
+    node_id: int,
+    question: str,
+    answer: str,
+) -> PracticeEvaluateResult:
+    """评估学生对已发布知识点的作答，按后端确定性规则更新掌握度。
+
+    模型只输出 verdict + feedback（Structured Outputs），掌握度等级由 mastery 模块
+    的规则计算，避免模型直接给自己/学生打满分。
+    """
+    _get_session(db, session_id, user_id)
+    with course_bridge.read_session() as check:
+        title = course_bridge.visible_node_title(check, node_id)
+    if title is None:
+        raise AgentPracticeNodeNotFound()
+
+    payload = {
+        "model": _resolve_model(None),
+        "instructions": _PRACTICE_EVAL_INSTRUCTIONS,
+        "input": f"知识点：{title}\n题目：{question}\n学生作答：{answer}",
+        "text": {
+            "format": {
+                "type": "json_schema",
+                "name": "practice_evaluation",
+                "strict": True,
+                "schema": _PRACTICE_EVAL_SCHEMA,
+            }
+        },
+        "store": False,
+        "stream": False,
+    }
+    try:
+        async with asyncio.timeout(settings.agent_run_timeout_seconds):
+            resp = await client.responses.create(**payload)
+    except TimeoutError as exc:
+        raise AgentModelTimeoutError() from exc
+    except OpenAIError as exc:
+        raise _model_error_for(exc) from exc
+
+    evaluation = _parse_practice_evaluation(getattr(resp, "output_text", "") or "")
+    row = mastery.apply_evaluation(db, user_id, node_id, evaluation.verdict)
+    return PracticeEvaluateResult(
+        node_id=node_id,
+        verdict=evaluation.verdict,
+        feedback=evaluation.feedback,
+        level=row.level,
+        level_label=mastery.MASTERY_LABELS[row.level],
+        evaluations=row.evaluations,
+    )

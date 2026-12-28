@@ -142,6 +142,22 @@ def search_resources(
     return hits
 
 
+def visible_node_title(session: Session, node_id: int) -> str | None:
+    """取已发布课程里已确认知识点的标题；草稿 / 未确认 / 不存在返回 None。
+
+    学情评估只允许针对学生可见的知识点，防止往任意 id 写入掌握度。
+    """
+    return session.exec(
+        select(KnowledgeNode.title)
+        .join(Course, KnowledgeNode.course_id == Course.id)
+        .where(
+            KnowledgeNode.id == node_id,
+            Course.status == CourseStatus.PUBLISHED.value,
+            KnowledgeNode.review_status == ReviewStatus.APPROVED.value,
+        )
+    ).first()
+
+
 def unit_detail_text(
     session: Session, user_id: int, course_id: str | None, unit_id: str | None
 ) -> str | None:

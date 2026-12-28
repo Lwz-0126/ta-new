@@ -17,8 +17,8 @@ from pydantic import BaseModel
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine, select
 
-from modules.agent import course_bridge, service, tools
-from modules.agent.models import AgentMessage, AgentRun, AgentSession
+from modules.agent import course_bridge, mastery, prompts, service, tools
+from modules.agent.models import AgentMessage, AgentRun
 from modules.agent.schemas import AgentContext
 from modules.agent.tools import RegisteredTool, execute_tool, register_tool
 from modules.auth.models import User
@@ -324,7 +324,7 @@ class ToolTest(unittest.IsolatedAsyncioTestCase):
 
 
 class NewToolTest(unittest.IsolatedAsyncioTestCase):
-    """新增工具：计算安全、讲义检索、用户隔离、external 默认拒绝。"""
+    """精简后的工具集：计算安全、用户/系统错误分级、注册表最小化。"""
 
     async def call(self, name: str, payload: str, **ctx_kwargs) -> object:
         return await execute_tool(
@@ -373,7 +373,7 @@ class NewToolTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_user_error_is_warning_not_system_failure(self) -> None:
         """用户参数错误标 warning（ok=True）；真实系统故障标 error（ok=False）。"""
-        user_err = await self.call("describe_data", '{"values": "abc,def"}')
+        user_err = await self.call("calculate", '{"expression": "1/0"}')
         self.assertTrue(user_err.ok)
         self.assertEqual(user_err.status, "warning")
         self.assertIsNone(user_err.error)
@@ -394,32 +394,19 @@ class NewToolTest(unittest.IsolatedAsyncioTestCase):
         finally:
             tools.TOOL_REGISTRY.pop("broken_probe", None)
 
-    async def test_describe_data(self) -> None:
-        result = await self.call("describe_data", '{"values": "78,85,90,66,72"}')
-        self.assertTrue(result.ok)
-        self.assertIn("均值：78.2", result.content)
-
-        bad = await self.call("describe_data", '{"values": "abc,def"}')
-        self.assertTrue(bad.ok)
-        self.assertIn("数据格式不对", bad.content)
-
-    async def test_convert_base(self) -> None:
-        result = await self.call(
-            "convert_base", '{"value": "1010", "from_base": 2, "to_base": 16}'
+    async def test_registered_tools_are_minimal(self) -> None:
+        """只保留教学闭环真正用得上的 5 个工具，避免模型过度调用与误读内部文档。"""
+        self.assertEqual(
+            set(tools.TOOL_REGISTRY),
+            {
+                "search_course_materials",
+                "find_material_fragment",
+                "get_learning_path",
+                "get_learner_progress",
+                "calculate",
+            },
         )
-        self.assertTrue(result.ok)
-        self.assertIn("= A（16 进制）", result.content)
-
-        bad = await self.call(
-            "convert_base", '{"value": "zzz", "from_base": 2, "to_base": 10}'
-        )
-        self.assertTrue(bad.ok)
-        self.assertIn("不是合法", bad.content)
-
-    async def test_search_lecture_docs_reads_real_markdown(self) -> None:
-        result = await self.call("search_lecture_docs", '{"keyword": "教学智能体"}')
-        self.assertTrue(result.ok)
-        self.assertIn("讲义", result.content)
+        self.assertEqual(len(tools.TOOL_SCHEMAS), len(tools.TOOL_INFOS))
 
     async def test_db_failure_logs_real_reason_but_degrades_to_model(self) -> None:
         """查库失败：日志写真实异常原因（脱敏），返回模型的是可读降级文本。"""
@@ -441,59 +428,6 @@ class NewToolTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.ok)
         self.assertNotIn("RuntimeError", result.content)
         self.assertNotIn("secret", result.content)
-
-    async def test_recent_sessions_is_user_scoped(self) -> None:
-        engine = create_engine(
-            "sqlite://",
-            connect_args={"check_same_thread": False},
-            poolclass=StaticPool,
-        )
-        SQLModel.metadata.create_all(engine)
-        with Session(engine) as db:
-            alice = User(username="alice_tool", password_hash="x")
-            bob = User(username="bob_tool", password_hash="x")
-            db.add(alice)
-            db.add(bob)
-            db.commit()
-            db.refresh(alice)
-            db.refresh(bob)
-            mine = service.create_session(db, alice.id, "db-101")
-            row = db.get(AgentSession, mine)
-            row.title = "我的私密会话"
-            db.add(row)
-            service.create_session(db, bob.id, "prob-101")
-            db.commit()
-
-            with patch.object(tools, "enging", engine):
-                result = await self.call("list_recent_sessions", '{"limit": 10}')
-                # ctx.user_id 固定为 7，既不是 alice 也不是 bob，应查不到任何会话。
-                self.assertTrue(result.ok)
-                self.assertIn("还没有历史会话", result.content)
-
-                other = await execute_tool(
-                    "list_recent_sessions",
-                    '{"limit": 10}',
-                    AgentContext(user_id=bob.id, run_id="run-bob"),
-                )
-                self.assertTrue(other.ok)
-                self.assertNotIn("我的私密会话", other.content)
-                # bob 只有未命名空会话，不应作为历史记录返回。
-                self.assertIn("还没有历史会话", other.content)
-        engine.dispose()
-
-    async def test_web_search_blocked_by_default(self) -> None:
-        result = await self.call("web_search", '{"query": "最新消息"}')
-        self.assertFalse(result.ok)
-        self.assertIn("配置未启用", result.content)
-
-        with (
-            patch.object(tools.settings, "agent_allow_external_tools", True),
-            patch.object(tools.settings, "search_api_key", None),
-        ):
-            result2 = await self.call("web_search", '{"query": "最新消息"}')
-        self.assertTrue(result2.ok)
-        self.assertIn("未启用", result2.content)
-
 
 class KnowledgeToolTest(unittest.IsolatedAsyncioTestCase):
     """知识库工具：资料切片带定位、学习路径带标题、用户隔离。"""
@@ -1049,7 +983,7 @@ class AgentServiceTest(unittest.IsolatedAsyncioTestCase):
         run = self.db.exec(select(AgentRun)).one()
         self.assertEqual(run.status, "completed")
         self.assertEqual(run.total_tokens, 30)
-        self.assertEqual(run.prompt_version, "tutor.system.v6")
+        self.assertEqual(run.prompt_version, "tutor.system.v7")
         self.assertIn("苏格拉底", run.prompt_text)
         self.assertIn("检索优先级", run.prompt_text)
         self.assertEqual(len(run.prompt_hash), 64)
@@ -1450,6 +1384,113 @@ class ToolIntentGateTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(service, "client", fake):
             await service.run_agent_once("第3章有哪些隔离级别？", ctx)
         self.assertEqual(fake.responses.calls[0]["tools"], tools.TOOL_SCHEMAS)
+
+
+class MasteryTest(unittest.IsolatedAsyncioTestCase):
+    """学情闭环：掌握度规则、只读工具、作答评估落库与提示词注入。"""
+
+    def _setup_db(self):
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as db:
+            user = User(username="mastery_user", password_hash="x")
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+            course = Course(
+                title="数据结构", owner_id=user.id, status="published"
+            )
+            db.add(course)
+            db.commit()
+            db.refresh(course)
+            node = KnowledgeNode(
+                course_id=course.id,
+                title="数组",
+                review_status="approved",
+                content_md="数组是连续存储的线性结构。",
+            )
+            db.add(node)
+            db.commit()
+            db.refresh(node)
+            uid, cid, nid = user.id, course.id, node.id
+        return engine, uid, cid, nid
+
+    def test_apply_evaluation_rules(self) -> None:
+        """后端确定性规则：答对最多升 1 级，部分正确保底 1 级，有误最多降 1 级。"""
+        engine, uid, _, nid = self._setup_db()
+        try:
+            with Session(engine) as db:
+                row = mastery.apply_evaluation(db, uid, nid, "correct")
+                self.assertEqual((row.level, row.evaluations), (1, 1))
+                row = mastery.apply_evaluation(db, uid, nid, "correct")
+                self.assertEqual((row.level, row.evaluations), (2, 2))
+                row = mastery.apply_evaluation(db, uid, nid, "partial")
+                self.assertEqual((row.level, row.evaluations), (2, 3))
+                row = mastery.apply_evaluation(db, uid, nid, "incorrect")
+                self.assertEqual((row.level, row.evaluations), (1, 4))
+                self.assertIn("1/5", mastery.mastery_text(db, uid, nid) or "")
+                self.assertIsNone(mastery.mastery_text(db, uid + 999, nid))
+                self.assertIsNone(mastery.mastery_text(db, uid, None))
+        finally:
+            engine.dispose()
+
+    async def test_learner_progress_tool_and_isolation(self) -> None:
+        engine, uid, _, nid = self._setup_db()
+        try:
+            with Session(engine) as db:
+                mastery.apply_evaluation(db, uid, nid, "correct")
+            with patch.object(course_bridge, "enging", engine):
+                result = await execute_tool(
+                    "get_learner_progress",
+                    f'{{"node_id": "{nid}"}}',
+                    AgentContext(user_id=uid, run_id="run-mastery"),
+                )
+                self.assertTrue(result.ok)
+                self.assertIn("1/5", result.content)
+                bad = await execute_tool(
+                    "get_learner_progress",
+                    '{"node_id": "abc"}',
+                    AgentContext(user_id=uid, run_id="run-mastery"),
+                )
+                self.assertEqual(bad.status, "warning")
+        finally:
+            engine.dispose()
+
+    async def test_evaluate_practice_persists_and_injects_prompt(self) -> None:
+        engine, uid, cid, nid = self._setup_db()
+        try:
+            with patch.object(course_bridge, "enging", engine), Session(engine) as db:
+                sid = service.create_session(db, uid, str(cid), None)
+                fake = FakeClient(
+                    [
+                        FakeResponse(
+                            [], '{"verdict": "correct", "feedback": "答对了"}', "resp_eval"
+                        )
+                    ]
+                )
+                with patch.object(service, "client", fake):
+                    result = await service.evaluate_practice(
+                        db, sid, uid, nid, "数组有什么特点？", "连续存储、随机访问"
+                    )
+                self.assertEqual(result.verdict, "correct")
+                self.assertEqual(result.level, 1)
+                self.assertEqual(result.evaluations, 1)
+                ctx = AgentContext(
+                    user_id=uid, run_id="run-prompt", course_id=str(cid), unit_id=str(nid)
+                )
+                prompt = prompts.build_teacher_prompt(ctx, db)
+                self.assertIn("# 学情", prompt)
+                self.assertIn("当前知识点掌握度：1/5", prompt)
+                with self.assertRaises(service.AgentPracticeNodeNotFound):
+                    await service.evaluate_practice(
+                        db, sid, uid, 999_999, "不存在", "作答"
+                    )
+        finally:
+            engine.dispose()
 
 
 if __name__ == "__main__":

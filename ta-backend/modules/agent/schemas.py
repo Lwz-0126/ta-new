@@ -77,6 +77,32 @@ class MessageReply(BaseModel):
     teaching_action: str | None = None
 
 
+class PracticeEvaluateRequest(BaseModel):
+    """学生提交一道练习作答，由后端评估并更新掌握度。"""
+
+    node_id: int = Field(ge=1)
+    question: str = Field(min_length=1, max_length=2_000)
+    answer: str = Field(min_length=1, max_length=4_000)
+
+
+class PracticeEvaluation(BaseModel):
+    """模型 Structured Outputs 的评估结果：只给判定与评语，不掌握写分权。"""
+
+    verdict: Literal["correct", "partial", "incorrect"]
+    feedback: str = Field(min_length=1, max_length=1_000)
+
+
+class PracticeEvaluateResult(BaseModel):
+    """后端按确定性规则更新后的掌握度结果。"""
+
+    node_id: int
+    verdict: Literal["correct", "partial", "incorrect"]
+    feedback: str
+    level: int
+    level_label: str
+    evaluations: int
+
+
 class ToolRun(BaseModel):
     """一次运行里单个工具调用的留痕。"""
 

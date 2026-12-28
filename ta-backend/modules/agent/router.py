@@ -24,6 +24,8 @@ from modules.agent.schemas import (
     ChatMessage,
     MessageReply,
     ModelInfo,
+    PracticeEvaluateRequest,
+    PracticeEvaluateResult,
     PromptInfo,
     RunSummary,
     SendMessageRequest,
@@ -123,6 +125,21 @@ async def send_message(
     """在会话中发送一条消息，运行工具循环后返回助教回复。"""
     return await service.send_message(
         session, session_id, req.text, user.id, req.unit_id
+    )
+
+
+@router.post(
+    "/sessions/{session_id}/practice/evaluate", response_model=PracticeEvaluateResult
+)
+async def evaluate_practice(
+    session_id: str,
+    req: PracticeEvaluateRequest,
+    session: SessionDep,
+    user: CurrentUser,
+) -> PracticeEvaluateResult:
+    """评估学生作答，按后端规则更新知识点掌握度（模型无直接写分权）。"""
+    return await service.evaluate_practice(
+        session, session_id, user.id, req.node_id, req.question, req.answer
     )
 
 

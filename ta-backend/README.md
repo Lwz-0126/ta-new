@@ -1,6 +1,6 @@
 # ta-backend
 
-基于 FastAPI 与 SQLModel 的教学智能体后端服务，当前已提供用户认证与智能体问答接口。
+基于 FastAPI 与 SQLModel 的教学智能体后端服务：提供认证鉴权、资料解析、课程知识管理、教学智能体编排（工具循环 / SSE / 学情闭环）与语音服务对接。
 
 ## 环境要求
 
@@ -112,6 +112,7 @@ scripts/                 开发期工具脚本，应用运行时不导入
 | GET | `/agent/sessions/{id}/runs` | 会话运行统计（模型调用、工具、耗时） |
 | POST | `/agent/sessions/{id}/messages` | 发送消息（非流式），返回助教回复 |
 | POST | `/agent/sessions/{id}/messages/stream` | 发送消息（SSE 流式），逐字输出并落库 |
+| POST | `/agent/sessions/{id}/practice/evaluate` | 评估学生作答，由后端按规则更新知识点掌握度 |
 | GET | `/agent/tools` | 已注册工具清单 |
 | GET | `/agent/prompts` | 提示词版本清单 |
 | GET | `/resources` | 资料列表（当前用户，支持 `q` / `offset` / `limit`） |
@@ -154,7 +155,10 @@ scripts/                 开发期工具脚本，应用运行时不导入
 
 ### Agent 模块要点
 
-- 会话、消息与运行记录分别落在 `agent_session` / `agent_message` / `agent_run` 三张表，服务重启不丢历史；
+- 会话、消息、运行记录与掌握度分别落在 `agent_session` / `agent_message` / `agent_run` / `agent_mastery` 四张表，服务重启不丢历史；
+- 当前注册 5 个工具（课程资料检索、资料切片定位、学习路径、掌握度查询、安全计算），提示词版本 `tutor.system.v7`；
+- 轻量意图闸：纯问候、告别、致谢、闲聊等明确无需工具的输入不下发工具清单，避免模型过度检索；检索工具按「课程资料 → 资料切片」分级；
+- 学情闭环：`POST /agent/sessions/{id}/practice/evaluate` 用 Structured Outputs 只让模型给出判定与评语，掌握度由后端确定性规则更新（答对最多升 1 级、有误最多降 1 级），下一轮对话自动把当前单元的掌握度注入提示词；模型不能直接写分；
 - 会话绑定模型，可在页面上切换；切换只影响后续运行，历史消息与运行审计保持当时的模型；模型 id 必须在 `AGENT_MODELS` 白名单内；
 - 每次运行记录状态、模型调用次数、工具调用、token 用量与耗时，便于核算成本与排错；
 - 工具统一做超时（默认 5s）与异常降级，失败结果会作为 `function_call_output` 交回模型，不会中断 SSE 流；
@@ -185,7 +189,7 @@ DeepSeek 兼容 Responses API，但跨响应不认上一轮的 `function_call_ou
 
 每次运行会把当轮实际下发给模型的完整提示词与 SHA-256 摘要写入 `agent_run`，修改教学规范时请同步提升 `PROMPT_VERSION`。老数据库在启动时由 Agent 模块的轻量列检查补齐 `prompt_text` / `prompt_hash`，无需手动迁移。
 
-前端 `ta-webui` 支持混合模式：保持 `VITE_DEMO_MODE=true`，同时设置 `VITE_AGENT_BACKEND=true`，课程 / 知识库继续用前端演示数据，聊天、工具清单和提示词清单走后端真实接口。启动后端后，在 `ta-webui` 运行 `pnpm dev`，打开 `http://localhost:5173` 即可。
+前端 `ta-webui` 已默认切真实后端（`VITE_DEMO_MODE=false`、`VITE_AGENT_BACKEND=true`），课程 / 知识库 / 聊天 / 工具清单和提示词清单全部走真实接口；如需切回离线演示可调整 `ta-webui/.env.local`。启动后端后，在 `ta-webui` 运行 `pnpm dev`，打开 `http://localhost:5173` 即可。
 
 ### 资料与课程的约定
 

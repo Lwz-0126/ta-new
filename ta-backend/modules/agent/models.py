@@ -1,11 +1,12 @@
-"""Agent 数据表：教学会话、消息历史与每次运行的留痕。
+"""Agent 数据表：教学会话、消息历史、运行留痕与知识点掌握度。
 
-三张表都归属于 agent 模块，不跨模块直接引用其他业务的 ORM 表：
+四张表都归属于 agent 模块，不跨模块直接引用其他业务的 ORM 表：
 
 - AgentSession：一次教学会话，绑定学习者与课程（course_id 仅作标识，课程模块接入后
   再补课程名与大纲快照）；
 - AgentMessage：会话里的消息，seq 自增保证读取顺序稳定；
-- AgentRun：一次「用户发问 -> 模型循环 -> 回复」的运行记录，用于成本核算与排错。
+- AgentRun：一次「用户发问 -> 模型循环 -> 回复」的运行记录，用于成本核算与排错；
+- AgentMastery：学生对知识点的掌握度，只由后端依据作答评估更新，模型无权直接写。
 
 文档：SQL 数据库 https://fastapi.tiangolo.com/zh/tutorial/sql-databases/
 """
@@ -13,7 +14,7 @@
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from sqlalchemy import inspect, text
+from sqlalchemy import UniqueConstraint, inspect, text
 from sqlalchemy.engine import Engine
 from sqlmodel import Field, SQLModel
 
@@ -109,3 +110,21 @@ class AgentRun(SQLModel, table=True):
     error_code: str | None = None
     created_at: datetime = Field(default_factory=utcnow)
     finished_at: datetime | None = None
+
+
+class AgentMastery(SQLModel, table=True):
+    """学生对某个知识点的掌握度：聊天历史 ≠ 掌握知识，只由后端评估写入。
+
+    level 语义：0 未评估 / 1 听过概念 / 2 能跟思路 / 3 能独立作答 / 4 熟练应用 / 5 能讲给别人。
+    """
+
+    __tablename__ = "agent_mastery"
+    __table_args__ = (UniqueConstraint("user_id", "node_id"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    node_id: int = Field(index=True)
+    level: int = Field(default=0, ge=0, le=5)
+    evaluations: int = Field(default=0, ge=0)
+    last_verdict: str = ""
+    updated_at: datetime = Field(default_factory=utcnow)
