@@ -83,17 +83,38 @@ class PracticeEvaluateRequest(BaseModel):
     node_id: int = Field(ge=1)
     question: str = Field(min_length=1, max_length=2_000)
     answer: str = Field(min_length=1, max_length=4_000)
+    # 若作答的是后端校准生成的题，带上 practice_id 以回写该次练习的结果。
+    practice_id: str | None = Field(default=None, max_length=64)
 
 
 class PracticeEvaluation(BaseModel):
-    """模型 Structured Outputs 的评估结果：只给判定与评语，不掌握写分权。"""
+    """模型 Structured Outputs 的评估结果：只给判定、评语与错因，不掌握写分权。"""
 
     verdict: Literal["correct", "partial", "incorrect"]
     feedback: str = Field(min_length=1, max_length=1_000)
+    misconception: str = ""
+    error_tag: str = ""
+
+
+class PracticePrerequisite(BaseModel):
+    """诊断回溯定位到的薄弱先修知识点。"""
+
+    node_id: int
+    title: str
+    level: int
+    reason: str
+
+
+class PracticeRemediation(BaseModel):
+    """答错后的诊断回溯建议：沿先修图找漏洞，或先用确认题排除偶然失误。"""
+
+    suggestion: str = ""
+    confirmation_needed: bool = False
+    weak_prerequisites: list[PracticePrerequisite] = Field(default_factory=list)
 
 
 class PracticeEvaluateResult(BaseModel):
-    """后端按确定性规则更新后的掌握度结果。"""
+    """后端按确定性规则更新后的掌握度、错因轨迹与回溯建议。"""
 
     node_id: int
     verdict: Literal["correct", "partial", "incorrect"]
@@ -101,6 +122,46 @@ class PracticeEvaluateResult(BaseModel):
     level: int
     level_label: str
     evaluations: int
+    misconception: str = ""
+    error_tags: list[dict[str, object]] = Field(default_factory=list)
+    hint_level: int = 0
+    remediation: PracticeRemediation = Field(default_factory=PracticeRemediation)
+
+
+class PracticeGenerateRequest(BaseModel):
+    """生成一道按当前掌握度与错因校准的题目；difficulty 留空由后端自动校准。"""
+
+    node_id: int = Field(ge=1)
+    difficulty: int | None = Field(default=None, ge=1, le=3)
+
+
+class PracticeQuestion(BaseModel):
+    """后端校准生成并落库的练习题。"""
+
+    id: str
+    node_id: int
+    course_id: str | None = None
+    question: str
+    difficulty: int
+    focus: str = ""
+    calibration_reason: str = ""
+
+
+class PracticeDiagnosis(BaseModel):
+    """单个知识点的错因轨迹、先修薄弱点与待答校准题。"""
+
+    node_id: int
+    title: str
+    level: int
+    level_label: str
+    evaluations: int
+    last_verdict: str
+    error_tags: list[dict[str, object]] = Field(default_factory=list)
+    last_misconception: str = ""
+    hint_level: int = 0
+    last_answer_at: str | None = None
+    prerequisites: list[PracticePrerequisite] = Field(default_factory=list)
+    pending_question: PracticeQuestion | None = None
 
 
 class ToolRun(BaseModel):

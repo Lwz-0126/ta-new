@@ -26,6 +26,8 @@ from modules.agent.schemas import (
     ModelInfo,
     PracticeEvaluateRequest,
     PracticeEvaluateResult,
+    PracticeGenerateRequest,
+    PracticeQuestion,
     PromptInfo,
     RunSummary,
     SendMessageRequest,
@@ -137,9 +139,30 @@ async def evaluate_practice(
     session: SessionDep,
     user: CurrentUser,
 ) -> PracticeEvaluateResult:
-    """评估学生作答，按后端规则更新知识点掌握度（模型无直接写分权）。"""
+    """评估学生作答，按后端规则更新掌握度与错因轨迹（模型无直接写分权）。"""
     return await service.evaluate_practice(
-        session, session_id, user.id, req.node_id, req.question, req.answer
+        session,
+        session_id,
+        user.id,
+        req.node_id,
+        req.question,
+        req.answer,
+        req.practice_id,
+    )
+
+
+@router.post(
+    "/sessions/{session_id}/practice/generate", response_model=PracticeQuestion
+)
+async def generate_practice(
+    session_id: str,
+    req: PracticeGenerateRequest,
+    session: SessionDep,
+    user: CurrentUser,
+) -> PracticeQuestion:
+    """按当前掌握度与错因确定性校准难度，生成一道基于课程正文的练习题并落库。"""
+    return await service.practice.generate_practice(
+        session, session_id, user.id, req.node_id, req.difficulty
     )
 
 

@@ -189,13 +189,13 @@ def search_resources(
     return hits
 
 
-def visible_node_title(session: Session, node_id: int) -> str | None:
-    """取已发布课程里已确认知识点的标题；草稿 / 未确认 / 不存在返回 None。
+def visible_node(session: Session, node_id: int) -> KnowledgeNode | None:
+    """取已发布课程里已确认的知识点；草稿 / 未确认 / 不存在返回 None。
 
-    学情评估只允许针对学生可见的知识点，防止往任意 id 写入掌握度。
+    学情评估与校准出题只允许针对学生可见的知识点，防止往任意 id 写入数据。
     """
     return session.exec(
-        select(KnowledgeNode.title)
+        select(KnowledgeNode)
         .join(Course, KnowledgeNode.course_id == Course.id)
         .where(
             KnowledgeNode.id == node_id,
@@ -203,6 +203,46 @@ def visible_node_title(session: Session, node_id: int) -> str | None:
             KnowledgeNode.review_status == ReviewStatus.APPROVED.value,
         )
     ).first()
+
+
+def visible_node_title(session: Session, node_id: int) -> str | None:
+    """取已发布课程里已确认知识点的标题；草稿 / 未确认 / 不存在返回 None。"""
+    node = visible_node(session, node_id)
+    return node.title if node is not None else None
+
+
+def visible_node_content(
+    session: Session, node_id: int, limit: int = 1600
+) -> str | None:
+    """取可见知识点的正文摘要，作为校准出题的依据；正文为空时退回摘要。"""
+    node = visible_node(session, node_id)
+    if node is None:
+        return None
+    text = (node.content_md or node.summary or "").strip()
+    return text[:limit] if text else None
+
+
+def prerequisite_nodes(session: Session, node_id: int) -> list[tuple[int, str]]:
+    """取该知识点的可见先修节点 (id, title)，供答错后诊断回溯。
+
+    只返回已发布课程且已确认的节点，与课程模块的 unit_detail 可见范围一致。
+    """
+    node = visible_node(session, node_id)
+    if node is None:
+        return []
+    ids = course_service.parse_id_list(node.prerequisites)
+    if not ids:
+        return []
+    rows = session.exec(
+        select(KnowledgeNode)
+        .join(Course, KnowledgeNode.course_id == Course.id)
+        .where(
+            KnowledgeNode.id.in_(ids),  # type: ignore[attr-defined]
+            Course.status == CourseStatus.PUBLISHED.value,
+            KnowledgeNode.review_status == ReviewStatus.APPROVED.value,
+        )
+    ).all()
+    return [(row.id, row.title) for row in rows if row.id is not None]
 
 
 def unit_detail_text(

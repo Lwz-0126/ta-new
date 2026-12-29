@@ -4,8 +4,9 @@
 由后端掌握。这里把「调用模型 -> 执行工具 -> 回传结果」串成循环，并把上游 OpenAI 流
 翻译成项目自己的 SSE 事件，前端只认我们的事件协议，以后换模型供应商不用改前端。
 
-持久化分三张表（见 models.py）：会话、消息、运行记录。previous_response_id 只是模型侧
-的对话延续指针，失效时用消息历史重放；它不再是会话的唯一事实来源。
+持久化分五张表（见 models.py）：会话、消息、运行记录、掌握度与错因轨迹、校准练习题。
+previous_response_id 只是模型侧的对话延续指针，失效时用消息历史重放；
+它不再是会话的唯一事实来源。
 """
 
 import asyncio
@@ -28,9 +29,10 @@ from sqlmodel import Session, delete, select
 from core.config import settings
 from core.errors import ServiceError
 from core.llm import client
-from modules.agent import course_bridge, mastery
+from modules.agent import course_bridge, mastery, practice
 from modules.agent.models import (
     AgentMessage,
+    AgentPractice,
     AgentRun,
     AgentSession,
     RunStatus,
@@ -44,6 +46,7 @@ from modules.agent.schemas import (
     ModelInfo,
     PracticeEvaluateResult,
     PracticeEvaluation,
+    PracticeRemediation,
     RunSummary,
     SessionInfo,
     ToolRun,
@@ -412,26 +415,30 @@ def delete_session(db: Session, session_id: str, user_id: int) -> None:
     row = _get_session(db, session_id, user_id)
     db.exec(delete(AgentMessage).where(AgentMessage.session_id == session_id))
     db.exec(delete(AgentRun).where(AgentRun.session_id == session_id))
+    db.exec(delete(AgentPractice).where(AgentPractice.session_id == session_id))
     db.delete(row)
     db.commit()
 
 
 def purge_old_data(db: Session, retention_days: int) -> dict[str, int]:
-    """删除超过保留期的运行记录与消息，避免 agent_run / agent_message 无限增长。
+    """删除超过保留期的运行记录、消息与练习题，避免明细表无限增长。
 
-    只清理明细（run / message），保留会话本身——会话标题轻量，且是历史列表的入口；
+    只清理明细（run / message / practice），保留会话本身——会话标题轻量，且是历史列表的入口；
     删除后旧会话会变成没有消息的空壳，历史列表按空标题过滤，不影响展示。
     retention_days <= 0 时不清理，避免误删。返回各类删除行数供脚本输出审计。
     """
     if retention_days <= 0:
-        return {"runs": 0, "messages": 0}
+        return {"runs": 0, "messages": 0, "practices": 0}
     cutoff = utcnow() - timedelta(days=retention_days)
     runs = db.exec(delete(AgentRun).where(AgentRun.created_at < cutoff)).rowcount or 0
     messages = db.exec(
         delete(AgentMessage).where(AgentMessage.created_at < cutoff)
     ).rowcount or 0
+    practices = db.exec(
+        delete(AgentPractice).where(AgentPractice.created_at < cutoff)
+    ).rowcount or 0
     db.commit()
-    return {"runs": runs, "messages": messages}
+    return {"runs": runs, "messages": messages, "practices": practices}
 
 
 def list_messages(
@@ -1185,18 +1192,25 @@ _PRACTICE_EVAL_SCHEMA = {
     "properties": {
         "verdict": {"type": "string", "enum": ["correct", "partial", "incorrect"]},
         "feedback": {"type": "string"},
+        "misconception": {"type": "string"},
+        "error_tag": {"type": "string", "enum": list(mastery.ERROR_TAGS)},
     },
-    "required": ["verdict", "feedback"],
+    "required": ["verdict", "feedback", "misconception", "error_tag"],
     "additionalProperties": False,
 }
 
 _PRACTICE_EVAL_INSTRUCTIONS = """你是计算机课程助教的作答评估器。
-根据题目、参考知识点和学生作答，判断学生是否答对，并给出一句简短、鼓励式的教学反馈。
+根据题目、参考知识点和学生作答，判断学生是否答对，给出一句简短、鼓励式的教学反馈，
+并指出具体错因（供后端沉淀错因轨迹、调整下一轮提示层级）。
 
 判定标准：
 - correct：核心概念与关键步骤都正确；
 - partial：方向对但遗漏关键点或表述不完整；
 - incorrect：核心概念错误或答非所问。
+
+错因字段：
+- misconception：用一句不超过 80 字的中文写清学生到底错在哪；判为 correct 时填空字符串；
+- error_tag：从枚举中选择最贴近的一项；判为 correct 时填「无」。
 
 只输出符合给定 JSON Schema 的对象，不要输出其他文字、Markdown 或解释。
 反馈不超过 150 字，用中文，指出具体对在哪/错在哪，并给一句下一步建议。"""
@@ -1222,22 +1236,24 @@ async def evaluate_practice(
     node_id: int,
     question: str,
     answer: str,
+    practice_id: str | None = None,
 ) -> PracticeEvaluateResult:
-    """评估学生对已发布知识点的作答，按后端确定性规则更新掌握度。
+    """评估学生对已发布知识点的作答，按后端确定性规则更新掌握度与错因轨迹。
 
-    模型只输出 verdict + feedback（Structured Outputs），掌握度等级由 mastery 模块
-    的规则计算，避免模型直接给自己/学生打满分。
+    模型只输出 verdict + feedback + misconception + error_tag（Structured Outputs），
+    掌握度等级、提示层级与回溯建议都由后端确定性规则计算，模型无权直接写分。
     """
     _get_session(db, session_id, user_id)
     with course_bridge.read_session() as check:
         title = course_bridge.visible_node_title(check, node_id)
+        body = course_bridge.visible_node_content(check, node_id, limit=600)
     if title is None:
         raise AgentPracticeNodeNotFound()
 
     payload = {
         "model": _resolve_model(None),
         "instructions": _PRACTICE_EVAL_INSTRUCTIONS,
-        "input": f"知识点：{title}\n题目：{question}\n学生作答：{answer}",
+        "input": f"知识点：{title}\n参考正文：{body or '（暂无正文）'}\n题目：{question}\n学生作答：{answer}",
         "text": {
             "format": {
                 "type": "json_schema",
@@ -1258,7 +1274,30 @@ async def evaluate_practice(
         raise _model_error_for(exc) from exc
 
     evaluation = _parse_practice_evaluation(getattr(resp, "output_text", "") or "")
-    row = mastery.apply_evaluation(db, user_id, node_id, evaluation.verdict)
+    row = mastery.apply_evaluation(
+        db,
+        user_id,
+        node_id,
+        evaluation.verdict,
+        misconception=evaluation.misconception,
+        error_tag=evaluation.error_tag,
+    )
+    remediation: PracticeRemediation = practice.diagnose_remediation(
+        db, user_id, node_id, evaluation.verdict
+    )
+    if practice_id is not None:
+        updated = practice.record_practice_answer(
+            db,
+            practice_id,
+            session_id,
+            user_id,
+            node_id,
+            answer,
+            evaluation.verdict,
+            evaluation.misconception,
+        )
+        if updated is None:
+            raise AgentPracticeNodeNotFound("练习题不存在或不属于当前会话")
     return PracticeEvaluateResult(
         node_id=node_id,
         verdict=evaluation.verdict,
@@ -1266,4 +1305,8 @@ async def evaluate_practice(
         level=row.level,
         level_label=mastery.MASTERY_LABELS[row.level],
         evaluations=row.evaluations,
+        misconception=evaluation.misconception,
+        error_tags=mastery.parse_error_tags(row),
+        hint_level=row.hint_level,
+        remediation=remediation,
     )

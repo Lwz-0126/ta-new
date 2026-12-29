@@ -3,7 +3,9 @@ import { ApiError } from "@/types/errors.ts";
 import type {
   ChatMessage,
   ModelInfo,
+  PracticeDiagnosis,
   PracticeEvaluateResult,
+  PracticeQuestion,
   PromptInfo,
   RunSummary,
   Session,
@@ -179,7 +181,7 @@ export async function listPrompts(): Promise<PromptInfo[]> {
 /** 提交一道题目的作答，由后端评估并更新该知识点的掌握度。 */
 export async function evaluatePractice(
   sessionId: string,
-  payload: { node_id: number; question: string; answer: string },
+  payload: { node_id: number; question: string; answer: string; practice_id?: string | null },
 ): Promise<PracticeEvaluateResult> {
   if (demoMode && !agentBackendMode) {
     return {
@@ -196,4 +198,20 @@ export async function evaluatePractice(
     method: "POST",
     body: payload,
   });
+}
+
+/** 按当前掌握度与错因确定性校准难度，生成一道基于课程正文的练习题。 */
+export async function generatePractice(
+  sessionId: string,
+  payload: { node_id: number; difficulty?: number | null },
+): Promise<PracticeQuestion> {
+  return request<PracticeQuestion>(`/agent/sessions/${sessionId}/practice/generate`, {
+    method: "POST",
+    body: payload,
+  });
+}
+
+/** 单个知识点的错因轨迹、提示层级、先修薄弱点与待答校准题。 */
+export async function getDiagnosis(nodeId: number): Promise<PracticeDiagnosis> {
+  return request<PracticeDiagnosis>(`/learner/diagnosis/${nodeId}`);
 }

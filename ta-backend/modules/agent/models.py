@@ -1,12 +1,13 @@
-"""Agent 数据表：教学会话、消息历史、运行留痕与知识点掌握度。
+"""Agent 数据表：教学会话、消息历史、运行留痕、知识点掌握度与校准练习。
 
-四张表都归属于 agent 模块，不跨模块直接引用其他业务的 ORM 表：
+五张表都归属于 agent 模块，不跨模块直接引用其他业务的 ORM 表：
 
 - AgentSession：一次教学会话，绑定学习者与课程（course_id 仅作标识，课程模块接入后
   再补课程名与大纲快照）；
 - AgentMessage：会话里的消息，seq 自增保证读取顺序稳定；
 - AgentRun：一次「用户发问 -> 模型循环 -> 回复」的运行记录，用于成本核算与排错；
-- AgentMastery：学生对知识点的掌握度，只由后端依据作答评估更新，模型无权直接写。
+- AgentMastery：学生对知识点的掌握度与错因轨迹，只由后端依据作答评估更新，模型无权直接写；
+- AgentPractice：按掌握度与错因校准生成的练习题及作答结果，支撑诊断→练习→再诊断闭环。
 
 文档：SQL 数据库 https://fastapi.tiangolo.com/zh/tutorial/sql-databases/
 """
@@ -113,9 +114,11 @@ class AgentRun(SQLModel, table=True):
 
 
 class AgentMastery(SQLModel, table=True):
-    """学生对某个知识点的掌握度：聊天历史 ≠ 掌握知识，只由后端评估写入。
+    """学生对某个知识点的掌握度与错因轨迹：聊天历史 ≠ 掌握知识，只由后端评估写入。
 
     level 语义：0 未评估 / 1 听过概念 / 2 能跟思路 / 3 能独立作答 / 4 熟练应用 / 5 能讲给别人。
+    error_tags 存 JSON 数组（按频次降序的错因标签），last_misconception 存最近一次具体错因，
+    hint_level 0-3 决定下一轮导师的提示层级（0 直接推进，3 给完整推导）。
     """
 
     __tablename__ = "agent_mastery"
@@ -127,4 +130,31 @@ class AgentMastery(SQLModel, table=True):
     level: int = Field(default=0, ge=0, le=5)
     evaluations: int = Field(default=0, ge=0)
     last_verdict: str = ""
+    error_tags: str = "[]"
+    last_misconception: str = ""
+    hint_level: int = Field(default=0, ge=0, le=3)
+    last_answer_at: datetime | None = None
     updated_at: datetime = Field(default_factory=utcnow)
+
+
+class AgentPractice(SQLModel, table=True):
+    """一次按掌握度与错因校准生成的练习题；作答后关联评估结果。"""
+
+    __tablename__ = "agent_practice"
+
+    id: str = Field(primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    session_id: str = Field(foreign_key="agent_session.id", index=True)
+    node_id: int = Field(index=True)
+    course_id: str | None = Field(default=None, index=True)
+    question: str
+    # 1 基础概念 / 2 思路应用 / 3 综合迁移；由后端确定性规则决定，模型不写分。
+    difficulty: int = Field(default=1, ge=1, le=3)
+    focus: str = ""
+    calibration_reason: str = ""
+    status: str = Field(default="pending", index=True)
+    answer: str = ""
+    verdict: str = ""
+    misconception: str = ""
+    created_at: datetime = Field(default_factory=utcnow)
+    answered_at: datetime | None = None

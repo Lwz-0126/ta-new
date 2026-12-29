@@ -179,7 +179,45 @@ export interface RecentActivity {
 
 export type PracticeVerdict = "correct" | "partial" | "incorrect";
 
-/** 作答评估返回：模型只给判定与评语，掌握等级由后端确定性规则算出。 */
+export interface PracticePrerequisite {
+  node_id: number;
+  title: string;
+  level: number;
+  reason: string;
+}
+
+export interface PracticeRemediation {
+  suggestion: string;
+  confirmation_needed: boolean;
+  weak_prerequisites: PracticePrerequisite[];
+}
+
+export interface PracticeQuestion {
+  id: string;
+  node_id: number;
+  course_id: string | null;
+  question: string;
+  difficulty: number;
+  focus: string;
+  calibration_reason: string;
+}
+
+export interface PracticeDiagnosis {
+  node_id: number;
+  title: string;
+  level: number;
+  level_label: string;
+  evaluations: number;
+  last_verdict: string;
+  error_tags: { tag: string; count: number }[];
+  last_misconception: string;
+  hint_level: number;
+  last_answer_at: string | null;
+  prerequisites: PracticePrerequisite[];
+  pending_question: PracticeQuestion | null;
+}
+
+/** 作答评估返回：模型只给判定、评语与错因，掌握等级与回溯建议由后端确定性规则算出。 */
 export interface PracticeEvaluateResult {
   node_id: number;
   verdict: PracticeVerdict;
@@ -187,6 +225,10 @@ export interface PracticeEvaluateResult {
   level: number;
   level_label: string;
   evaluations: number;
+  misconception?: string;
+  error_tags?: { tag: string; count: number }[];
+  hint_level?: number;
+  remediation?: PracticeRemediation;
 }
 
 export type ResourceStatus = "imported" | "parsing" | "ready" | "failed";

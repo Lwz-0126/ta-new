@@ -995,7 +995,9 @@ class AgentServiceTest(unittest.IsolatedAsyncioTestCase):
         from modules.agent.models import utcnow
 
         # <=0 天不清理
-        self.assertEqual(service.purge_old_data(self.db, 0), {"runs": 0, "messages": 0})
+        self.assertEqual(
+            service.purge_old_data(self.db, 0), {"runs": 0, "messages": 0, "practices": 0}
+        )
 
         state = service._get_session(self.db, self.session_id, self.user.id)
         service._append_message(self.db, state, "user", "旧消息")

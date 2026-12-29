@@ -2,13 +2,14 @@
 import { computed, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
+import { getDiagnosis } from "@/api/agent.ts";
 import PracticePanel from "@/components/practice/PracticePanel.vue";
 import ErrorBanner from "@/components/ui/ErrorBanner.vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
 import StatusBadge from "@/components/ui/StatusBadge.vue";
 import { useCoursesStore } from "@/stores/courses.ts";
 import { useProgressStore } from "@/stores/progress.ts";
-import type { UnitStatus } from "@/types/index.ts";
+import type { PracticeDiagnosis, UnitStatus } from "@/types/index.ts";
 import { unitStatusBadge } from "@/utils/labels.ts";
 
 const route = useRoute();
@@ -17,6 +18,19 @@ const courses = useCoursesStore();
 const progress = useProgressStore();
 
 const selectedUnitId = ref<string | null>(null);
+const diagnosis = ref<PracticeDiagnosis | null>(null);
+
+async function loadDiagnosis(unitId: string | null): Promise<void> {
+  diagnosis.value = null;
+  if (!unitId || !/^\d+$/.test(unitId)) {
+    return;
+  }
+  try {
+    diagnosis.value = await getDiagnosis(Number(unitId));
+  } catch {
+    diagnosis.value = null;
+  }
+}
 
 const statuses = computed<Record<string, UnitStatus>>(() =>
   Object.fromEntries((progress.current?.units ?? []).map((item) => [item.unit_id, item.status])),
@@ -50,7 +64,7 @@ async function load(): Promise<void> {
   if (unitId !== null) {
     await courses.selectUnit(unitId);
   }
-  await progress.loadCourse(courseId);
+  await Promise.all([progress.loadCourse(courseId), loadDiagnosis(unitId)]);
 }
 
 async function onCourseChange(event: Event): Promise<void> {
@@ -61,6 +75,7 @@ async function onCourseChange(event: Event): Promise<void> {
 async function selectUnit(unitId: string): Promise<void> {
   selectedUnitId.value = unitId;
   await courses.selectUnit(unitId);
+  await loadDiagnosis(unitId);
   await router.replace({
     path: "/practice",
     query: { course: String(route.query.course ?? courses.currentCourse?.id ?? ""), unit: unitId },
@@ -137,6 +152,27 @@ watch(() => [route.query.course, route.query.unit], () => void load(), { immedia
               {{ statuses[unit.id] === "completed" ? "已完成" : "进行中" }}
             </span>
           </button>
+        </div>
+        <div v-if="diagnosis" class="mt-4 border-t border-slate-100 pt-3 text-[11px] leading-5">
+          <p class="font-medium text-slate-700">学情诊断 · {{ diagnosis.title }}</p>
+          <p class="mt-1 text-slate-500">
+            掌握度 {{ diagnosis.level }}/5（{{ diagnosis.level_label }}）·
+            建议提示层级 {{ diagnosis.hint_level }}/3
+          </p>
+          <p v-if="diagnosis.last_misconception" class="mt-1 text-amber-700">
+            上次错因：{{ diagnosis.last_misconception }}
+          </p>
+          <p v-if="diagnosis.error_tags.length" class="mt-1 text-slate-500">
+            高频错因：{{ diagnosis.error_tags.map((item) => `${item.tag}×${item.count}`).join("、") }}
+          </p>
+          <div v-if="diagnosis.prerequisites.length" class="mt-2">
+            <p class="text-slate-500">先修依赖</p>
+            <ul class="mt-0.5 space-y-0.5 text-slate-500">
+              <li v-for="item in diagnosis.prerequisites" :key="item.node_id">
+                {{ item.title }} · {{ item.reason }}
+              </li>
+            </ul>
+          </div>
         </div>
         <p class="mt-4 border-t border-slate-100 pt-3 text-[11px] leading-5 text-slate-400">
           答对最多升 1 级，累计答对 3 次达到「能独立作答」后，单元才计入课程完成进度。

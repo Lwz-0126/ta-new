@@ -112,11 +112,13 @@ scripts/                 开发期工具脚本，应用运行时不导入
 | GET | `/agent/sessions/{id}/runs` | 会话运行统计（模型调用、工具、耗时） |
 | POST | `/agent/sessions/{id}/messages` | 发送消息（非流式），返回助教回复 |
 | POST | `/agent/sessions/{id}/messages/stream` | 发送消息（SSE 流式），逐字输出并落库 |
-| POST | `/agent/sessions/{id}/practice/evaluate` | 评估学生作答，由后端按规则更新知识点掌握度 |
+| POST | `/agent/sessions/{id}/practice/evaluate` | 评估学生作答，由后端按规则更新掌握度与错因轨迹，并给出先修诊断回溯建议（可带 `practice_id` 回写练习） |
+| POST | `/agent/sessions/{id}/practice/generate` | 按当前掌握度与错因确定性校准难度，生成一道基于课程正文的练习题并落库 |
 | GET | `/learner/progress` | 学情诊断：已发布课程与单元进度（由掌握度推导） |
 | GET | `/learner/progress/{course_id}` | 单门课程进度；草稿仅所有者可见 |
 | GET | `/learner/mastery` | 掌握维度分布；无评估记录时返回 `null` |
 | GET | `/learner/activity` | 近期问答与工具/模型调用统计（来自运行审计） |
+| GET | `/learner/diagnosis/{node_id}` | 单知识点错因轨迹、提示层级、先修薄弱点与待答校准题 |
 | GET | `/agent/tools` | 已注册工具清单 |
 | GET | `/agent/prompts` | 提示词版本清单 |
 | GET | `/resources` | 资料列表（当前用户，支持 `q` / `offset` / `limit`） |
@@ -159,10 +161,11 @@ scripts/                 开发期工具脚本，应用运行时不导入
 
 ### Agent 模块要点
 
-- 会话、消息、运行记录与掌握度分别落在 `agent_session` / `agent_message` / `agent_run` / `agent_mastery` 四张表，服务重启不丢历史；
+- 会话、消息、运行记录、掌握度与校准练习分别落在 `agent_session` / `agent_message` / `agent_run` / `agent_mastery` / `agent_practice` 五张表，服务重启不丢历史；
 - 当前注册 5 个工具（课程资料检索、资料切片定位、学习路径、掌握度查询、安全计算），提示词版本 `tutor.system.v7`；
 - 轻量意图闸：纯问候、告别、致谢、闲聊等明确无需工具的输入不下发工具清单，避免模型过度检索；检索工具按「课程资料 → 资料切片」分级；
-- 学情闭环：`POST /agent/sessions/{id}/practice/evaluate` 用 Structured Outputs 只让模型给出判定与评语，掌握度由后端确定性规则更新（答对最多升 1 级、有误最多降 1 级），下一轮对话自动把当前单元的掌握度注入提示词；模型不能直接写分；前端「学情诊断」页由 `modules/agent/learner.py` 提供只读接口，展示真实课程进度、掌握维度与近期问答，不伪造学习记录；
+- 学情闭环与错因轨迹：`POST /agent/sessions/{id}/practice/evaluate` 用 Structured Outputs 只让模型给出判定、评语、具体错因与错因标签，掌握度等级、提示层级、高频错因由 `mastery.py` 的确定性规则更新（答对最多升 1 级、有误最多降 1 级；答错上调提示层级、答对下调），下一轮对话自动把「掌握度 + 上次错因 + 建议提示层级」注入提示词；模型不能直接写分；
+- 自适应练习与诊断回溯：`POST /agent/sessions/{id}/practice/generate` 按掌握度和未消化错因确定性校准难度（1 基础概念 / 2 思路应用 / 3 综合迁移），由模型基于课程正文出题并落 `agent_practice`；答错后 `practice.py` 沿课程先修依赖图找薄弱前置节点，若先修均已达标则建议先用确认题复核，避免盲目回退；`GET /learner/diagnosis/{node_id}` 提供错因轨迹、先修状态与待答校准题；前端「学情诊断」页由 `modules/agent/learner.py` 提供只读接口，展示真实课程进度、掌握维度与近期问答，不伪造学习记录；
 - 会话绑定模型，可在页面上切换；切换只影响后续运行，历史消息与运行审计保持当时的模型；模型 id 必须在 `AGENT_MODELS` 白名单内；
 - 每次运行记录状态、模型调用次数、工具调用、token 用量与耗时，便于核算成本与排错；
 - 工具统一做超时（默认 5s）与异常降级，失败结果会作为 `function_call_output` 交回模型，不会中断 SSE 流；

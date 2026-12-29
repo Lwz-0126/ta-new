@@ -63,6 +63,12 @@ def _migrate_missing_columns() -> None:
         "agent_message": {"run_id": "VARCHAR"},
         "agent_run": {"model_calls": "INTEGER NOT NULL DEFAULT 0"},
         "agent_session": {"model": "VARCHAR NOT NULL DEFAULT ''"},
+        "agent_mastery": {
+            "error_tags": "VARCHAR NOT NULL DEFAULT '[]'",
+            "last_misconception": "VARCHAR NOT NULL DEFAULT ''",
+            "hint_level": "INTEGER NOT NULL DEFAULT 0",
+            "last_answer_at": "DATETIME",
+        },
         "course": {
             "generation_error": "VARCHAR",
             "generation_status": "VARCHAR NOT NULL DEFAULT 'idle'",

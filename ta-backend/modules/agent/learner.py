@@ -20,7 +20,9 @@ from pydantic import BaseModel
 from sqlmodel import Session, select
 
 from core.database import SessionDep
+from modules.agent import practice
 from modules.agent.models import AgentMastery, AgentMessage, AgentRun, AgentSession
+from modules.agent.schemas import PracticeDiagnosis
 from modules.auth.deps import get_current_user
 from modules.auth.models import User
 from modules.course import service as course_service
@@ -256,3 +258,10 @@ def list_activity(db: SessionDep, user: CurrentUser) -> list[RecentActivity]:
     """最近的教学运行留痕：问题摘要 + 工具与模型调用统计。"""
     assert user.id is not None
     return _recent_activities(db, user.id)
+
+
+@router.get("/diagnosis/{node_id}", response_model=PracticeDiagnosis)
+def get_diagnosis(node_id: int, db: SessionDep, user: CurrentUser) -> PracticeDiagnosis:
+    """单知识点的错因轨迹、提示层级、先修薄弱点与待答校准题。"""
+    assert user.id is not None
+    return practice.get_diagnosis(db, user.id, node_id)
