@@ -8,18 +8,26 @@
   session 的上下文管理器，并把 id 安全转换、归属校验收敛到一处。
 
 设计原则：任何一步失败都返回 None / 空结果，由调用方转成“资料暂时不可用”的
-可读文本，绝不把内部异常抛给模型或用户。所有查询都带 owner_id 隔离。
+可读文本，绝不把内部异常抛给模型或用户。可读范围与课程模块一致：已发布课程及
+其中已确认节点全员可读，草稿、未确认节点和未绑定到已发布课程的私有资料仍隔离。
 """
 
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from sqlalchemy import or_
+from sqlalchemy import ColumnElement, or_
 from sqlmodel import Session, select
 
 from core.database import enging
 from modules.course import service as course_service
-from modules.course.models import Course, CourseStatus, KnowledgeNode, ReviewStatus
+from modules.course.models import (
+    Course,
+    CourseResource,
+    CourseStatus,
+    KnowledgeNode,
+    NodeResource,
+    ReviewStatus,
+)
 from modules.resource.models import Resource
 
 
@@ -53,24 +61,63 @@ def read_session() -> Iterator[Session]:
         yield session
 
 
-def owned_course(session: Session, course_id: int, user_id: int) -> Course | None:
-    """取当前用户拥有且已发布的课程；草稿 / 不存在 / 非本人时返回 None。"""
-    course = session.get(Course, course_id)
-    if (
-        course is None
-        or course.owner_id != user_id
-        or course.status != CourseStatus.PUBLISHED.value
-    ):
+def readable_course(session: Session, course_id: int, user_id: int) -> Course | None:
+    """取当前用户可读的已发布课程；草稿 / 不存在时返回 None。
+
+    与 course.service.get_readable_course 的「已发布课程全员可读」保持一致；
+    Agent 视角恒为只读学生视角（不传 include_drafts），草稿不进入模型上下文。
+    """
+    try:
+        course, _ = course_service.get_readable_course(
+            session, course_id, user_id, include_drafts=False
+        )
+    except Exception:  # noqa: BLE001 - 桥接层降级：查不到或异常都当无资料
+        return None
+    if course.status != CourseStatus.PUBLISHED.value:
         return None
     return course
+
+
+def _readable_resource_condition(user_id: int) -> ColumnElement[bool]:
+    """资料可读范围：本人资料 + 绑定到已发布课程/已确认节点的资料。
+
+    课程模块已让已发布课程全员可读，对应的已绑定资料也必须能被学生检索，
+    否则 Agent 只能讲知识点正文、无法引用讲义原文；未绑定的他人私有资料仍隔离。
+    """
+    published_course_resources = (
+        select(CourseResource.resource_id)
+        .join(Course, CourseResource.course_id == Course.id)
+        .where(Course.status == CourseStatus.PUBLISHED.value)
+    )
+    approved_nodes = (
+        select(KnowledgeNode.id, KnowledgeNode.source_resource_id)
+        .join(Course, KnowledgeNode.course_id == Course.id)
+        .where(
+            Course.status == CourseStatus.PUBLISHED.value,
+            KnowledgeNode.review_status == ReviewStatus.APPROVED.value,
+        )
+        .subquery()
+    )
+    published_node_resources = select(NodeResource.resource_id).where(
+        NodeResource.node_id.in_(select(approved_nodes.c.id))
+    )
+    published_source_resources = select(approved_nodes.c.source_resource_id).where(
+        approved_nodes.c.source_resource_id.is_not(None)
+    )
+    return or_(
+        Resource.owner_id == user_id,
+        Resource.id.in_(published_course_resources),
+        Resource.id.in_(published_node_resources),
+        Resource.id.in_(published_source_resources),
+    )
 
 
 def search_nodes(
     session: Session, user_id: int, course_id: str | None, keyword: str, limit: int = 8
 ) -> list[tuple[str, str]]:
-    """在用户自己的课程知识点里按关键词检索，返回 (标题, 正文) 列表。
+    """在已发布课程的已确认知识点里按关键词检索，返回 (标题, 正文) 列表。
 
-    - course_id 为真实数字 id 时只查该课程，并校验归属；为 demo id / 空时查用户全部课程；
+    - course_id 为真实数字 id 时只查该课程，并校验课程已发布；为 demo id / 空时查全部已发布课程；
     - 检索范围是标题 + 正文 + 摘要，命中后截取关键词附近片段，避免撑爆上下文；
     - keyword 为空时返回空列表。
     """
@@ -79,17 +126,16 @@ def search_nodes(
         return []
 
     real_course = parse_real_id(course_id)
-    if real_course is not None and owned_course(session, real_course, user_id) is None:
-        return []  # 指定了不属于自己的课程：直接拒绝，不跨用户泄漏
+    if real_course is not None and readable_course(session, real_course, user_id) is None:
+        return []  # 指定了草稿或不存在的课程：不返回内容
 
     # 把关键词过滤与 limit 下推到 SQL：只把命中行读进 Python 做片段截取，
-    # 避免把用户全部知识点读进内存再逐条 lower() 比较。
+    # 避免把全部知识点读进内存再逐条 lower() 比较。
     pattern = _like_pattern(keyword)
     statement = (
         select(KnowledgeNode, Course)
         .join(Course, KnowledgeNode.course_id == Course.id)
         .where(
-            Course.owner_id == user_id,
             Course.status == CourseStatus.PUBLISHED.value,
             KnowledgeNode.review_status == ReviewStatus.APPROVED.value,
             or_(
@@ -116,9 +162,10 @@ def search_nodes(
 def search_resources(
     session: Session, user_id: int, keyword: str, limit: int = 5
 ) -> list[tuple[str, str, str]]:
-    """在用户自己已解析的资料正文里检索，返回 (标题, 定位, 片段)。
+    """在可读的已解析资料正文里检索，返回 (标题, 定位, 片段)。
 
-    只查 status=ready 的资料；文件名由用户可控，但只做展示，不参与路径拼接。
+    可读范围见 _readable_resource_condition；只查 status=ready 的资料，
+    文件名由用户可控，只做展示，不参与路径拼接。
     """
     keyword = keyword.strip().lower()
     if not keyword:
@@ -128,7 +175,7 @@ def search_resources(
     statement = (
         select(Resource)
         .where(
-            Resource.owner_id == user_id,
+            _readable_resource_condition(user_id),
             Resource.status == "ready",
             Resource.parsed_markdown.like(pattern, escape="\\"),
         )
@@ -169,7 +216,7 @@ def unit_detail_text(
     real_unit = parse_real_id(unit_id)
     if real_course is None or real_unit is None:
         return None
-    if owned_course(session, real_course, user_id) is None:
+    if readable_course(session, real_course, user_id) is None:
         return None
     try:
         detail = course_service.unit_detail(session, real_course, real_unit, user_id)
@@ -190,7 +237,7 @@ def agent_outline_text(session: Session, user_id: int, course_id: str | None) ->
     real_course = parse_real_id(course_id)
     if real_course is None:
         return None
-    if owned_course(session, real_course, user_id) is None:
+    if readable_course(session, real_course, user_id) is None:
         return None
     try:
         return course_service.agent_outline(session, real_course, user_id)
@@ -210,7 +257,7 @@ def learning_path_text(
     real_unit = parse_real_id(unit_id)
     if real_course is None or real_unit is None:
         return None
-    if owned_course(session, real_course, user_id) is None:
+    if readable_course(session, real_course, user_id) is None:
         return None
     try:
         detail = course_service.unit_detail(session, real_course, real_unit, user_id)
@@ -255,7 +302,7 @@ def resource_fragments(
     statement = (
         select(Resource)
         .where(
-            Resource.owner_id == user_id,
+            _readable_resource_condition(user_id),
             Resource.status == "ready",
             Resource.parsed_markdown.like(_like_pattern(keyword), escape="\\"),
         )

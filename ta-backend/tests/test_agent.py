@@ -510,20 +510,20 @@ class KnowledgeToolTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("知识点：二叉搜索树", result.content)
         self.assertIn("先修：数组与链表", result.content)
 
-        # 别人的用户查不到（课程不属于他）
+        # 已发布课程全员可读，其他用户也能查到学习路径
         with patch.object(course_bridge, "enging", engine):
-            denied = await execute_tool(
+            shared = await execute_tool(
                 "get_learning_path",
                 f'{{"unit_id": "{target_id}"}}',
                 AgentContext(user_id=other_id, run_id="kp2", course_id=str(course_id)),
             )
-        self.assertTrue(denied.ok)
-        self.assertIn("暂时无法查询", denied.content)
+        self.assertTrue(shared.ok)
+        self.assertIn("知识点：二叉搜索树", shared.content)
         engine.dispose()
 
 
 class CourseBridgeTest(unittest.TestCase):
-    """Agent↔知识库桥接：id 安全转换与用户/课程隔离。"""
+    """Agent↔知识库桥接：id 安全转换与已发布课程全员可读 / 草稿隔离。"""
 
     def test_parse_real_id(self) -> None:
         self.assertEqual(course_bridge.parse_real_id("12"), 12)
@@ -535,7 +535,7 @@ class CourseBridgeTest(unittest.TestCase):
         self.assertIsNone(course_bridge.parse_real_id("-1"))
         self.assertIsNone(course_bridge.parse_real_id("1.5"))
 
-    def test_search_nodes_is_user_and_course_scoped(self) -> None:
+    def test_search_nodes_is_published_scoped(self) -> None:
         engine = create_engine(
             "sqlite://",
             connect_args={"check_same_thread": False},
@@ -579,19 +579,19 @@ class CourseBridgeTest(unittest.TestCase):
             db.add(n3)
             db.commit()
 
-            # demo id（非数字）→ 查 alice 全部课程，但不碰 bob
+            # demo id（非数字）→ 查全部已发布课程（含 bob 的已发布课）
             hits = course_bridge.search_nodes(db, alice.id, "dsa", "二叉搜索树")
-            self.assertEqual(len(hits), 2)
-            self.assertTrue(all("别人的课" not in title for title, _ in hits))
+            self.assertEqual(len(hits), 3)
 
             # 指定真实课程 id → 只查那一门
             only_c1 = course_bridge.search_nodes(db, alice.id, str(c1.id), "二叉搜索树")
             self.assertEqual(len(only_c1), 1)
             self.assertIn("数据结构", only_c1[0][0])
 
-            # 指定不属于自己的课程 → 拒绝，返回空
-            denied = course_bridge.search_nodes(db, alice.id, str(c3.id), "二叉搜索树")
-            self.assertEqual(denied, [])
+            # 别人的已发布课程 → 与课程模块保持一致，全员可读
+            shared = course_bridge.search_nodes(db, alice.id, str(c3.id), "二叉搜索树")
+            self.assertEqual(len(shared), 1)
+            self.assertIn("别人的课", shared[0][0])
 
             # 空关键词 → 空
             self.assertEqual(course_bridge.search_nodes(db, alice.id, None, "  "), [])
@@ -656,7 +656,9 @@ class CourseBridgeTest(unittest.TestCase):
         self.assertNotIn("课程：数据结构", demo_prompt)
         engine.dispose()
 
-    def test_search_resources_only_ready_and_owned(self) -> None:
+    def test_search_resources_only_ready_and_readable(self) -> None:
+        from modules.course.models import CourseResource
+
         engine = create_engine(
             "sqlite://",
             connect_args={"check_same_thread": False},
@@ -672,6 +674,11 @@ class CourseBridgeTest(unittest.TestCase):
             db.refresh(alice)
             db.refresh(bob)
 
+            course = Course(title="数据库", owner_id=alice.id, status="published")
+            db.add(course)
+            db.commit()
+            db.refresh(course)
+
             ready = Resource(
                 title="讲义", owner_id=alice.id, status="ready",
                 parsed_markdown="## 第 3 页\n事务满足 ACID，隔离级别防止并发异常。",
@@ -681,19 +688,116 @@ class CourseBridgeTest(unittest.TestCase):
                 parsed_markdown="## 第 1 页\n事务的隐藏内容。",
             )
             other = Resource(
-                title="别人的", owner_id=bob.id, status="ready",
-                parsed_markdown="## 第 1 页\n事务是 bob 的资料。",
+                title="别人的私有讲义", owner_id=bob.id, status="ready",
+                parsed_markdown="## 第 1 页\n隔离级别是 bob 的私有资料。",
+            )
+            shared = Resource(
+                title="别人共享的讲义", owner_id=bob.id, status="ready",
+                parsed_markdown="## 第 7 页\n共享资料里的隔离级别说明。",
             )
             db.add(ready)
             db.add(imported)
             db.add(other)
+            db.add(shared)
+            db.commit()
+            db.refresh(shared)
+            db.add(CourseResource(course_id=course.id, resource_id=shared.id))
             db.commit()
 
             hits = course_bridge.search_resources(db, alice.id, "隔离级别")
-            self.assertEqual(len(hits), 1)
-            self.assertEqual(hits[0][0], "讲义")
-            self.assertEqual(hits[0][1], "第 3 页")
-            self.assertIn("ACID", hits[0][2])
+            self.assertEqual({h[0] for h in hits}, {"讲义", "别人共享的讲义"})
+            fragments = course_bridge.resource_fragments(db, alice.id, "隔离级别")
+            self.assertEqual({f[0] for f in fragments}, {"讲义", "别人共享的讲义"})
+            # 未解析资料与未绑定的他人私有资料都不可见
+            self.assertNotIn("别人的私有讲义", {h[0] for h in hits})
+            self.assertNotIn("未解析", {h[0] for h in hits})
+        engine.dispose()
+
+    def test_published_course_is_readable_by_other_user(self) -> None:
+        """已发布课程全员可读，草稿课程、未确认节点与未绑定私有资料仍隔离。"""
+        from modules.course.models import CourseResource
+
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        SQLModel.metadata.create_all(engine)
+        with Session(engine) as db:
+            owner = User(username="bridge_owner", password_hash="x")
+            student = User(username="bridge_student", password_hash="x")
+            db.add(owner)
+            db.add(student)
+            db.commit()
+            db.refresh(owner)
+            db.refresh(student)
+
+            published = Course(title="共享课", owner_id=owner.id, status="published")
+            draft = Course(title="草稿课", owner_id=owner.id, status="draft")
+            db.add(published)
+            db.add(draft)
+            db.commit()
+            db.refresh(published)
+            db.refresh(draft)
+
+            approved = KnowledgeNode(
+                course_id=published.id, title="事务隔离", summary="并发控制",
+                review_status="approved", content_md="事务有四种隔离级别。",
+            )
+            unapproved = KnowledgeNode(
+                course_id=published.id, title="未确认点", summary="",
+                review_status="draft", content_md="未确认的隔离级别内容。",
+            )
+            draft_node = KnowledgeNode(
+                course_id=draft.id, title="草稿点", summary="",
+                review_status="approved", content_md="草稿课里的隔离级别。",
+            )
+            db.add(approved)
+            db.add(unapproved)
+            db.add(draft_node)
+            db.commit()
+            db.refresh(approved)
+
+            shared_res = Resource(
+                title="共享讲义", owner_id=owner.id, status="ready",
+                parsed_markdown="## 第 12 页\n隔离级别详解。",
+            )
+            private_res = Resource(
+                title="私有讲义", owner_id=owner.id, status="ready",
+                parsed_markdown="## 第 1 页\n未公开的隔离级别。",
+            )
+            db.add(shared_res)
+            db.add(private_res)
+            db.commit()
+            db.refresh(shared_res)
+            db.add(CourseResource(course_id=published.id, resource_id=shared_res.id))
+            db.commit()
+
+            sid = student.id
+            cid = str(published.id)
+            uid = str(approved.id)
+            self.assertIn("共享课", course_bridge.agent_outline_text(db, sid, cid) or "")
+            self.assertIn("事务有四种隔离级别", course_bridge.unit_detail_text(db, sid, cid, uid) or "")
+            self.assertIn("事务隔离", course_bridge.learning_path_text(db, sid, cid, uid) or "")
+            self.assertEqual(
+                [h[0] for h in course_bridge.search_nodes(db, sid, None, "隔离级别")],
+                ["共享课 / 事务隔离"],
+            )
+            self.assertEqual(
+                [h[0] for h in course_bridge.search_resources(db, sid, "隔离级别")],
+                ["共享讲义"],
+            )
+
+            # 草稿课程、未确认节点与未绑定私有资料不向学生泄漏
+            self.assertEqual(course_bridge.search_nodes(db, sid, str(draft.id), "隔离级别"), [])
+            self.assertIsNone(course_bridge.agent_outline_text(db, sid, str(draft.id)))
+            self.assertIsNone(
+                course_bridge.unit_detail_text(db, sid, cid, str(unapproved.id))
+            )
+            self.assertNotIn(
+                "私有讲义",
+                {h[0] for h in course_bridge.search_resources(db, sid, "隔离级别")},
+            )
         engine.dispose()
 
 
