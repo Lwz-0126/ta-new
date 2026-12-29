@@ -12,6 +12,7 @@ from core.config import settings
 from core.database import SessionDep, enging, init_db
 from core.errors import install_error_handlers
 from core.llm import client
+from modules.agent.learner import router as learner_router
 from modules.agent.router import router as agent_router
 from modules.auth.router import router as auth_router
 from modules.course import service as course_service
@@ -53,6 +54,7 @@ app.add_middleware(
 install_error_handlers(app)  # 统一错误格式 {code, detail}
 app.include_router(auth_router)
 app.include_router(agent_router)
+app.include_router(learner_router)
 app.include_router(resource_router)
 app.include_router(course_router)
 app.include_router(speech_router)

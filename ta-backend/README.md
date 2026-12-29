@@ -113,6 +113,10 @@ scripts/                 开发期工具脚本，应用运行时不导入
 | POST | `/agent/sessions/{id}/messages` | 发送消息（非流式），返回助教回复 |
 | POST | `/agent/sessions/{id}/messages/stream` | 发送消息（SSE 流式），逐字输出并落库 |
 | POST | `/agent/sessions/{id}/practice/evaluate` | 评估学生作答，由后端按规则更新知识点掌握度 |
+| GET | `/learner/progress` | 学情诊断：已发布课程与单元进度（由掌握度推导） |
+| GET | `/learner/progress/{course_id}` | 单门课程进度；草稿仅所有者可见 |
+| GET | `/learner/mastery` | 掌握维度分布；无评估记录时返回 `null` |
+| GET | `/learner/activity` | 近期问答与工具/模型调用统计（来自运行审计） |
 | GET | `/agent/tools` | 已注册工具清单 |
 | GET | `/agent/prompts` | 提示词版本清单 |
 | GET | `/resources` | 资料列表（当前用户，支持 `q` / `offset` / `limit`） |
@@ -158,7 +162,7 @@ scripts/                 开发期工具脚本，应用运行时不导入
 - 会话、消息、运行记录与掌握度分别落在 `agent_session` / `agent_message` / `agent_run` / `agent_mastery` 四张表，服务重启不丢历史；
 - 当前注册 5 个工具（课程资料检索、资料切片定位、学习路径、掌握度查询、安全计算），提示词版本 `tutor.system.v7`；
 - 轻量意图闸：纯问候、告别、致谢、闲聊等明确无需工具的输入不下发工具清单，避免模型过度检索；检索工具按「课程资料 → 资料切片」分级；
-- 学情闭环：`POST /agent/sessions/{id}/practice/evaluate` 用 Structured Outputs 只让模型给出判定与评语，掌握度由后端确定性规则更新（答对最多升 1 级、有误最多降 1 级），下一轮对话自动把当前单元的掌握度注入提示词；模型不能直接写分；
+- 学情闭环：`POST /agent/sessions/{id}/practice/evaluate` 用 Structured Outputs 只让模型给出判定与评语，掌握度由后端确定性规则更新（答对最多升 1 级、有误最多降 1 级），下一轮对话自动把当前单元的掌握度注入提示词；模型不能直接写分；前端「学情诊断」页由 `modules/agent/learner.py` 提供只读接口，展示真实课程进度、掌握维度与近期问答，不伪造学习记录；
 - 会话绑定模型，可在页面上切换；切换只影响后续运行，历史消息与运行审计保持当时的模型；模型 id 必须在 `AGENT_MODELS` 白名单内；
 - 每次运行记录状态、模型调用次数、工具调用、token 用量与耗时，便于核算成本与排错；
 - 工具统一做超时（默认 5s）与异常降级，失败结果会作为 `function_call_output` 交回模型，不会中断 SSE 流；

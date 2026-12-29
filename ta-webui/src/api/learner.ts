@@ -46,5 +46,5 @@ export async function listRecentActivity(): Promise<RecentActivity[]> {
     return demoRecentActivity.map((item) => ({ ...item }));
   }
 
-  return [];
+  return request<RecentActivity[]>("/learner/activity");
 }
