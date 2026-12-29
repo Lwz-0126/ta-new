@@ -3,6 +3,7 @@ import { computed, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
 import KnowledgeTree from "@/components/knowledge/KnowledgeTree.vue";
+import PracticePanel from "@/components/practice/PracticePanel.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import ErrorBanner from "@/components/ui/ErrorBanner.vue";
 import MarkdownContent from "@/components/ui/MarkdownContent.vue";
@@ -53,6 +54,13 @@ function goChat(): void {
   });
 }
 
+function goPractice(): void {
+  void router.push({
+    path: "/practice",
+    query: { course: courseId.value, unit: unit.value?.id },
+  });
+}
+
 watch(
   () => route.params.courseId,
   () => {
@@ -76,6 +84,13 @@ watch(
           @click="router.push('/knowledge')"
         >
           全部课程
+        </button>
+        <button
+          type="button"
+          class="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-slate-300"
+          @click="goPractice"
+        >
+          单元自测
         </button>
         <button
           type="button"
@@ -204,6 +219,8 @@ watch(
             </div>
           </div>
         </div>
+
+        <PracticePanel :node-id="unit.id" :unit-title="unit.title" :course-id="courseId" />
       </section>
 
       <div

@@ -177,6 +177,18 @@ export interface RecentActivity {
   when: string;
 }
 
+export type PracticeVerdict = "correct" | "partial" | "incorrect";
+
+/** 作答评估返回：模型只给判定与评语，掌握等级由后端确定性规则算出。 */
+export interface PracticeEvaluateResult {
+  node_id: number;
+  verdict: PracticeVerdict;
+  feedback: string;
+  level: number;
+  level_label: string;
+  evaluations: number;
+}
+
 export type ResourceStatus = "imported" | "parsing" | "ready" | "failed";
 
 export type Genre = "讲解" | "例题" | "习题" | "参考" | "其他";

@@ -1250,7 +1250,7 @@ async def evaluate_practice(
         "stream": False,
     }
     try:
-        async with asyncio.timeout(settings.agent_run_timeout_seconds):
+        async with asyncio.timeout(settings.agent_evaluate_timeout_seconds):
             resp = await client.responses.create(**payload)
     except TimeoutError as exc:
         raise AgentModelTimeoutError() from exc

@@ -3,6 +3,7 @@ import { ApiError } from "@/types/errors.ts";
 import type {
   ChatMessage,
   ModelInfo,
+  PracticeEvaluateResult,
   PromptInfo,
   RunSummary,
   Session,
@@ -173,4 +174,26 @@ export async function listPrompts(): Promise<PromptInfo[]> {
   }
 
   return request<PromptInfo[]>("/agent/prompts");
+}
+
+/** 提交一道题目的作答，由后端评估并更新该知识点的掌握度。 */
+export async function evaluatePractice(
+  sessionId: string,
+  payload: { node_id: number; question: string; answer: string },
+): Promise<PracticeEvaluateResult> {
+  if (demoMode && !agentBackendMode) {
+    return {
+      node_id: payload.node_id,
+      verdict: "correct",
+      feedback: "演示模式模拟评估结果。",
+      level: 1,
+      level_label: "听过概念",
+      evaluations: 1,
+    };
+  }
+
+  return request<PracticeEvaluateResult>(`/agent/sessions/${sessionId}/practice/evaluate`, {
+    method: "POST",
+    body: payload,
+  });
 }

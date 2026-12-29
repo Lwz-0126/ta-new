@@ -94,6 +94,16 @@ function onSpeak(message: ChatMessageType): void {
   void speak(message.id, message.content);
 }
 
+function goPractice(): void {
+  if (!chat.courseId) {
+    return;
+  }
+  void router.push({
+    path: "/practice",
+    query: { course: chat.courseId, unit: chat.unitId ?? undefined },
+  });
+}
+
 async function onCourseChange(event: Event): Promise<void> {
   const courseId = (event.target as HTMLSelectElement).value;
   await courses.loadCourse(courseId);
@@ -264,6 +274,16 @@ onMounted(async () => {
         </div>
 
         <div class="flex items-center gap-1">
+          <button
+            type="button"
+            class="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
+            title="进入单元自测，作答后更新学习进度"
+            :disabled="!chat.courseId"
+            @click="goPractice"
+          >
+            <AppIcon name="check_circle" class="text-[15px]" />
+            单元自测
+          </button>
           <button
             type="button"
             class="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-40"

@@ -8,6 +8,7 @@ const ChatView = () => import("../views/ChatView.vue");
 const KnowledgeListView = () => import("../views/KnowledgeListView.vue");
 const KnowledgeDetailView = () => import("../views/KnowledgeDetailView.vue");
 const ProgressView = () => import("../views/ProgressView.vue");
+const PracticeView = () => import("../views/PracticeView.vue");
 const AdminView = () => import("../views/AdminView.vue");
 const ResourceAdminView = () => import("../views/ResourceAdminView.vue");
 const CourseAdminView = () => import("../views/CourseAdminView.vue");
@@ -52,6 +53,12 @@ const routes: RouteRecordRaw[] = [
     name: "progress",
     component: ProgressView,
     meta: { title: "学情诊断" },
+  },
+  {
+    path: "/practice",
+    name: "practice",
+    component: PracticeView,
+    meta: { title: "单元自测" },
   },
   {
     path: "/admin",

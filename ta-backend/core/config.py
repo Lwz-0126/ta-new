@@ -60,6 +60,8 @@ class Settings(BaseSettings):
     agent_history_messages: int = 20
     # 单次问答的总超时（秒）；工具级超时之外兜住慢模型或长循环。
     agent_run_timeout_seconds: int = 180
+    # 作答评估只输出判定 + 一句评语，超时设短一些，避免上游慢时页面空等 3 分钟。
+    agent_evaluate_timeout_seconds: int = 45
 
     # 用户级滑动窗口限流：默认关闭，避免影响现有部署与测试；生产可按需开启。
     agent_rate_limit_enabled: bool = False
