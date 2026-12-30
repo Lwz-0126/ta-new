@@ -12,6 +12,8 @@ export const useProgressStore = defineStore("progress", () => {
   /** 单门课程的进度，知识库详情页用。 */
   const current = ref<CourseProgress | null>(null);
   const mastery = ref<MasteryScore[] | null>(null);
+  /** 多维评估口径："all" 为跨课程，其余为具体课程 id；默认跟随最近活动的课程。 */
+  const masteryScope = ref<string>("all");
   const recent = ref<RecentActivity[]>([]);
 
   const status = ref<LoadStatus>("idle");
@@ -19,24 +21,48 @@ export const useProgressStore = defineStore("progress", () => {
   const loading = computed(() => isLoading(status.value));
 
   let courseSeq = 0;
+  let scopeChosen = false;
+
+  function latestCourseId(list: CourseProgress[]): string | null {
+    return [...list]
+      .filter((item) => Boolean(item.last_activity_at))
+      .sort((a, b) => (b.last_activity_at ?? "").localeCompare(a.last_activity_at ?? ""))[0]
+      ?.course_id ?? null;
+  }
 
   async function loadAll(): Promise<void> {
     status.value = "loading";
     error.value = null;
 
     try {
-      const [courseList, masteryScores, activityList] = await Promise.all([
+      const [courseList, activityList] = await Promise.all([
         listProgress(),
-        getMastery(),
         listRecentActivity(),
       ]);
       courses.value = courseList;
-      mastery.value = masteryScores;
       recent.value = activityList;
+      if (!scopeChosen) {
+        masteryScope.value = latestCourseId(courseList) ?? "all";
+      }
+      mastery.value = await getMastery(
+        masteryScope.value === "all" ? undefined : masteryScope.value,
+      );
       status.value = "ready";
     } catch (cause) {
       error.value = errorMessage(cause, "无法加载学习进度");
       status.value = "error";
+    }
+  }
+
+  /** 切换多维评估的课程口径，不影响课程进度列表。 */
+  async function setMasteryScope(scope: string): Promise<void> {
+    scopeChosen = true;
+    masteryScope.value = scope;
+    try {
+      mastery.value = await getMastery(scope === "all" ? undefined : scope);
+    } catch (cause) {
+      mastery.value = null;
+      error.value = errorMessage(cause, "无法加载掌握维度评估");
     }
   }
 
@@ -65,10 +91,15 @@ export const useProgressStore = defineStore("progress", () => {
     courses.value = [];
     current.value = null;
     mastery.value = null;
+    masteryScope.value = "all";
+    scopeChosen = false;
     recent.value = [];
     status.value = "idle";
     error.value = null;
   }
 
-  return { courses, current, mastery, recent, status, error, loading, loadAll, loadCourse, clear };
+  return {
+    courses, current, mastery, masteryScope, recent,
+    status, error, loading, loadAll, loadCourse, setMasteryScope, clear,
+  };
 });

@@ -128,3 +128,59 @@ def test_learner_mastery_empty_and_activity_from_real_runs(client, auth) -> None
     assert "模型调用 2 次" in activity[0]["detail"]
     assert "1.4s" in activity[0]["detail"]
     assert activity[0]["when"].startswith("今天 ")
+
+
+def test_learner_mastery_scoped_by_course(client, auth) -> None:
+    """按课程查看多维评估时，另一门课的掌握度不会混入分数。"""
+    headers = auth("mastery_scope")
+
+    with _test_session() as db:
+        course_a = Course(title="数据结构", owner_id=1, status=CourseStatus.PUBLISHED.value)
+        course_b = Course(title="操作系统", owner_id=1, status=CourseStatus.PUBLISHED.value)
+        draft = Course(title="私有草稿", owner_id=1, status=CourseStatus.DRAFT.value)
+        db.add_all([course_a, course_b, draft])
+        db.commit()
+
+        node_a = KnowledgeNode(
+            course_id=course_a.id, title="数组", order_index=0,
+            review_status=ReviewStatus.APPROVED.value,
+        )
+        node_b = KnowledgeNode(
+            course_id=course_b.id, title="进程", order_index=0,
+            review_status=ReviewStatus.APPROVED.value,
+        )
+        node_draft = KnowledgeNode(
+            course_id=draft.id, title="未发布", order_index=0,
+            review_status=ReviewStatus.APPROVED.value,
+        )
+        db.add_all([node_a, node_b, node_draft])
+        db.commit()
+
+        # 当前用户 id=1：数据结构 level=1，操作系统 level=5
+        db.add_all([
+            AgentMastery(user_id=1, node_id=node_a.id, level=1, evaluations=1),
+            AgentMastery(user_id=1, node_id=node_b.id, level=5, evaluations=4),
+        ])
+        db.commit()
+        ids = (course_a.id, course_b.id, draft.id)
+
+    all_scores = [item["score"] for item in client.get("/learner/mastery", headers=headers).json()]
+    assert all_scores == [100, 50, 50, 50, 50]
+
+    a_scores = [
+        item["score"]
+        for item in client.get(f"/learner/mastery?course_id={ids[0]}", headers=headers).json()
+    ]
+    assert a_scores == [100, 0, 0, 0, 0]
+
+    b_scores = [
+        item["score"]
+        for item in client.get(f"/learner/mastery?course_id={ids[1]}", headers=headers).json()
+    ]
+    assert b_scores == [100, 100, 100, 100, 100]
+
+    # 草稿课程：所有者可看（无评估记录返回 null），其他用户 400
+    assert client.get(f"/learner/mastery?course_id={ids[2]}", headers=headers).json() is None
+    other_headers = auth("mastery_other")
+    assert client.get(f"/learner/mastery?course_id={ids[2]}", headers=other_headers).status_code == 400
+    assert client.get("/learner/mastery?course_id=abc", headers=headers).status_code == 400

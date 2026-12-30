@@ -1,15 +1,22 @@
 <script setup lang="ts">
-import { computed, onMounted } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 
+import { getDiagnosis } from "@/api/agent.ts";
 import MasteryRadar from "@/components/progress/MasteryRadar.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import ErrorBanner from "@/components/ui/ErrorBanner.vue";
 import PageHeader from "@/components/ui/PageHeader.vue";
 import StatusBadge from "@/components/ui/StatusBadge.vue";
+import { demoMode } from "@/config.ts";
 import { useProgressStore } from "@/stores/progress.ts";
 import { useSessionStore } from "@/stores/session.ts";
-import type { CourseProgress } from "@/types/index.ts";
+import type { CourseProgress, PracticeDiagnosis } from "@/types/index.ts";
+import {
+  HINT_LABELS,
+  pickDiagnosisCandidates,
+  weakPrerequisiteLabels,
+} from "@/utils/diagnosis.ts";
 import { unitStatusBadge } from "@/utils/labels.ts";
 
 const router = useRouter();
@@ -18,6 +25,19 @@ const progress = useProgressStore();
 
 const mastery = computed(() => progress.mastery);
 const recent = computed(() => progress.recent);
+const masteryScopeLabel = computed(() => {
+  const scope = progress.masteryScope;
+  if (scope === "all") {
+    return "全部课程";
+  }
+  return progress.courses.find((item) => item.course_id === scope)?.title ?? "当前课程";
+});
+
+function onMasteryScopeChange(event: Event): void {
+  void progress.setMasteryScope((event.target as HTMLSelectElement).value).then(() => {
+    void loadDiagnosis();
+  });
+}
 
 const summary = computed(() => {
   const courseCount = progress.courses.length;
@@ -32,25 +52,47 @@ const summary = computed(() => {
   return { courseCount, completed, units, last };
 });
 
-const diagnosis = computed(() => {
-  const items: { course: CourseProgress; unitId: string; unitTitle: string }[] = [];
+interface DiagnosisCard {
+  course: CourseProgress;
+  unitId: string;
+  unitTitle: string;
+  diagnosis: PracticeDiagnosis | null;
+}
 
-  for (const course of progress.courses) {
-    const unit =
-      course.units.find((item) => item.status === "in_progress") ??
-      course.units.find((item) => item.status === "not_started");
+const diagnosisCards = ref<DiagnosisCard[]>([]);
+const diagnosisLoading = ref(false);
+const hintLabels = HINT_LABELS;
 
-    if (unit) {
-      items.push({ course, unitId: unit.unit_id, unitTitle: unit.title });
-    }
+/** 在当前课程口径下挑出待继续的单元，再逐个读取 /learner/diagnosis/{node_id} 的真实错因。 */
+const diagnosisCandidates = computed(() =>
+  pickDiagnosisCandidates(progress.courses, progress.masteryScope),
+);
 
-    if (items.length >= 3) {
-      break;
-    }
+async function loadDiagnosis(): Promise<void> {
+  const candidates = diagnosisCandidates.value;
+  if (demoMode || candidates.length === 0) {
+    diagnosisCards.value = [];
+    return;
   }
-
-  return items;
-});
+  diagnosisLoading.value = true;
+  try {
+    diagnosisCards.value = await Promise.all(
+      candidates.map(async (item) => {
+        let diagnosis: PracticeDiagnosis | null = null;
+        if (/^\d+$/.test(item.unitId)) {
+          try {
+            diagnosis = await getDiagnosis(Number(item.unitId));
+          } catch {
+            diagnosis = null;
+          }
+        }
+        return { ...item, diagnosis };
+      }),
+    );
+  } finally {
+    diagnosisLoading.value = false;
+  }
+}
 
 function lastActivity(value: string | null | undefined): string {
   if (!value) {
@@ -81,8 +123,13 @@ function goChatUnit(courseId: string, unitId: string): void {
   void router.push({ path: "/", query: { course: courseId, unit: unitId } });
 }
 
-onMounted(() => {
-  void progress.loadAll();
+function goPracticeUnit(courseId: string, unitId: string): void {
+  void router.push({ path: "/practice", query: { course: courseId, unit: unitId } });
+}
+
+onMounted(async () => {
+  await progress.loadAll();
+  await loadDiagnosis();
 });
 </script>
 
@@ -212,9 +259,29 @@ onMounted(() => {
 
       <div class="space-y-4">
         <section class="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
-          <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+          <div class="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
             <h2 class="text-sm font-semibold text-slate-900">知识掌握多维评估</h2>
+            <select
+              v-if="progress.courses.length > 1"
+              :value="progress.masteryScope"
+              class="max-w-[150px] rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 outline-none transition focus:border-slate-400"
+              aria-label="选择多维评估的课程口径"
+              @change="onMasteryScopeChange"
+            >
+              <option value="all">全部课程</option>
+              <option
+                v-for="course in progress.courses"
+                :key="course.course_id"
+                :value="course.course_id"
+              >
+                {{ course.title }}
+              </option>
+            </select>
           </div>
+
+          <p class="mt-2 text-[10px] text-slate-400">
+            当前口径：{{ masteryScopeLabel }} · 仅统计已评估知识点
+          </p>
 
           <template v-if="mastery">
             <div class="mt-4 flex flex-col items-center gap-4 sm:flex-row">
@@ -236,32 +303,92 @@ onMounted(() => {
               </div>
             </div>
           </template>
-          <p v-else class="py-8 text-center text-xs text-slate-400">后端尚未提供掌握维度评估。</p>
+          <p v-else class="py-8 text-center text-xs text-slate-400">
+            该口径暂无评估记录，完成一次单元自测后显示。
+          </p>
         </section>
 
         <section class="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
           <div class="flex items-center justify-between border-b border-slate-100 pb-3">
             <h2 class="text-sm font-semibold text-slate-900">AI 家教专项诊断</h2>
-            <span class="text-[10px] text-slate-400">实时生成</span>
+            <span class="text-[10px] text-slate-400">基于真实作答</span>
           </div>
 
-          <div v-if="diagnosis.length" class="mt-3 space-y-2">
+          <div v-if="diagnosisLoading" class="py-8 text-center text-xs text-slate-400">
+            正在读取错因轨迹…
+          </div>
+          <div v-else-if="diagnosisCards.length" class="mt-3 space-y-2">
             <div
-              v-for="item in diagnosis"
+              v-for="item in diagnosisCards"
               :key="`${item.course.course_id}-${item.unitId}`"
-              class="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3"
+              class="rounded-xl border border-slate-200 bg-slate-50/60 p-3"
             >
-              <div class="min-w-0">
-                <p class="truncate text-xs font-medium text-slate-800">{{ item.unitTitle }}</p>
-                <p class="mt-0.5 truncate text-[10px] text-slate-400">{{ item.course.title }}</p>
+              <div class="flex items-center justify-between gap-3">
+                <div class="min-w-0">
+                  <p class="truncate text-xs font-medium text-slate-800">{{ item.unitTitle }}</p>
+                  <p class="mt-0.5 truncate text-[10px] text-slate-400">{{ item.course.title }}</p>
+                </div>
+                <div class="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    class="rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] text-slate-600 transition hover:border-slate-300"
+                    @click="goPracticeUnit(item.course.course_id, item.unitId)"
+                  >
+                    自测
+                  </button>
+                  <button
+                    type="button"
+                    class="rounded-md bg-slate-900 px-2 py-1 text-[10px] font-medium text-white"
+                    @click="goChatUnit(item.course.course_id, item.unitId)"
+                  >
+                    继续
+                  </button>
+                </div>
               </div>
-              <button
-                type="button"
-                class="shrink-0 rounded-md bg-slate-900 px-2 py-1 text-[10px] font-medium text-white"
-                @click="goChatUnit(item.course.course_id, item.unitId)"
-              >
-                继续
-              </button>
+
+              <template v-if="item.diagnosis && item.diagnosis.evaluations > 0">
+                <p class="mt-2 text-[10px] text-slate-600">
+                  掌握度 {{ item.diagnosis.level }}/5（{{ item.diagnosis.level_label }}）·
+                  已评估 {{ item.diagnosis.evaluations }} 次 ·
+                  建议提示：{{ hintLabels[item.diagnosis.hint_level] ?? "直接推进" }}
+                </p>
+                <p
+                  v-if="item.diagnosis.last_misconception"
+                  class="mt-1 text-[10px] leading-4 text-rose-600"
+                >
+                  上次错因：{{ item.diagnosis.last_misconception }}
+                </p>
+                <div v-if="item.diagnosis.error_tags.length" class="mt-1.5 flex flex-wrap gap-1">
+                  <span
+                    v-for="tag in item.diagnosis.error_tags.slice(0, 3)"
+                    :key="String(tag.tag)"
+                    class="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-700"
+                  >
+                    {{ tag.tag }} ×{{ tag.count }}
+                  </span>
+                </div>
+                <p
+                  v-if="weakPrerequisiteLabels(item.diagnosis).length"
+                  class="mt-1.5 text-[10px] leading-4 text-slate-500"
+                >
+                  先修薄弱：{{ weakPrerequisiteLabels(item.diagnosis).join("、") }}
+                </p>
+                <p
+                  v-else-if="item.diagnosis.prerequisites.length"
+                  class="mt-1.5 text-[10px] text-slate-400"
+                >
+                  先修均达标
+                </p>
+                <p
+                  v-if="item.diagnosis.pending_question"
+                  class="mt-1.5 text-[10px] text-slate-400"
+                >
+                  有待答校准题：{{ item.diagnosis.pending_question.question }}
+                </p>
+              </template>
+              <p v-else class="mt-2 text-[10px] text-slate-400">
+                暂无评估记录，完成一次单元自测后生成错因与提示建议。
+              </p>
             </div>
           </div>
           <p v-else class="py-8 text-center text-xs text-slate-400">暂时没有待继续的单元。</p>

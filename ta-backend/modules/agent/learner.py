@@ -26,6 +26,7 @@ from modules.agent.schemas import PracticeDiagnosis
 from modules.auth.deps import get_current_user
 from modules.auth.models import User
 from modules.course import service as course_service
+from modules.course.models import KnowledgeNode, ReviewStatus
 
 router = APIRouter(prefix="/learner", tags=["learner"])
 CurrentUser = Annotated[User, Depends(get_current_user)]
@@ -237,10 +238,33 @@ def get_progress(course_id: str, db: SessionDep, user: CurrentUser) -> CoursePro
 
 
 @router.get("/mastery", response_model=list[MasteryScore] | None)
-def get_mastery(db: SessionDep, user: CurrentUser) -> list[MasteryScore] | None:
-    """按掌握等级分布给出能力维度；没有任何评估记录时返回 null。"""
+def get_mastery(
+    db: SessionDep,
+    user: CurrentUser,
+    course_id: str | None = None,
+) -> list[MasteryScore] | None:
+    """按掌握等级分布给出能力维度；可按课程过滤，无评估记录时返回 null。
+
+    传 course_id 时只统计该课程已确认节点上的掌握度，避免学第二门课时被第一门课
+    的历史记录拉高分数；不传则保持跨课程全局口径。
+    """
     assert user.id is not None
     rows = list(_mastery_by_node(db, user.id).values())
+    if course_id is not None:
+        if not course_id.isdigit():
+            raise course_service.CourseNotFound()
+        course, _ = course_service.get_readable_course(
+            db, int(course_id), user.id, include_drafts=True
+        )
+        node_ids = set(
+            db.exec(
+                select(KnowledgeNode.id).where(
+                    KnowledgeNode.course_id == course.id,
+                    KnowledgeNode.review_status == ReviewStatus.APPROVED.value,
+                )
+            ).all()
+        )
+        rows = [row for row in rows if row.node_id in node_ids]
     if not rows:
         return None
     total = len(rows)

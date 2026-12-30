@@ -31,13 +31,14 @@ export async function getProgress(courseId: string): Promise<CourseProgress> {
   return request<CourseProgress>(`/learner/progress/${courseId}`);
 }
 
-export async function getMastery(): Promise<MasteryScore[] | null> {
+export async function getMastery(courseId?: string): Promise<MasteryScore[] | null> {
   if (demoMode) {
     const { demoMastery } = await import("@/demo/progress.ts");
     return demoMastery.map((item) => ({ ...item }));
   }
 
-  return null;
+  const query = courseId ? `?course_id=${encodeURIComponent(courseId)}` : "";
+  return request<MasteryScore[] | null>(`/learner/mastery${query}`);
 }
 
 export async function listRecentActivity(): Promise<RecentActivity[]> {
