@@ -33,6 +33,19 @@ const masteryScopeLabel = computed(() => {
   return progress.courses.find((item) => item.course_id === scope)?.title ?? "当前课程";
 });
 
+/** 当前口径下已有评估记录的单元数，与后端只统计已评估知识点的口径一致。 */
+const evaluatedUnits = computed(() => {
+  const courses =
+    progress.masteryScope === "all"
+      ? progress.courses
+      : progress.courses.filter((item) => item.course_id === progress.masteryScope);
+  return courses.reduce(
+    (total, course) =>
+      total + course.units.filter((unit) => unit.status !== "not_started").length,
+    0,
+  );
+});
+
 function onMasteryScopeChange(event: Event): void {
   void progress.setMasteryScope((event.target as HTMLSelectElement).value).then(() => {
     void loadDiagnosis();
@@ -280,7 +293,7 @@ onMounted(async () => {
           </div>
 
           <p class="mt-2 text-[10px] text-slate-400">
-            当前口径：{{ masteryScopeLabel }} · 仅统计已评估知识点
+            当前口径：{{ masteryScopeLabel }} · 仅统计可见课程已确认节点（{{ evaluatedUnits }} 个已评估单元）
           </p>
 
           <template v-if="mastery">

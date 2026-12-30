@@ -184,3 +184,60 @@ def test_learner_mastery_scoped_by_course(client, auth) -> None:
     other_headers = auth("mastery_other")
     assert client.get(f"/learner/mastery?course_id={ids[2]}", headers=other_headers).status_code == 400
     assert client.get("/learner/mastery?course_id=abc", headers=headers).status_code == 400
+
+
+def test_learner_mastery_all_scope_uses_same_visibility_as_course_scope(client, auth) -> None:
+    """全部课程口径与单课程口径共用可见性 + 已确认节点过滤，不混入脏记录。"""
+    headers = auth("mastery_all_scope")
+
+    with _test_session() as db:
+        published = Course(title="已发布", owner_id=1, status=CourseStatus.PUBLISHED.value)
+        own_draft = Course(title="我的草稿", owner_id=1, status=CourseStatus.DRAFT.value)
+        other_draft = Course(title="他人草稿", owner_id=999, status=CourseStatus.DRAFT.value)
+        db.add_all([published, own_draft, other_draft])
+        db.commit()
+
+        node_ok = KnowledgeNode(
+            course_id=published.id, title="已确认单元", order_index=0,
+            review_status=ReviewStatus.APPROVED.value,
+        )
+        node_unapproved = KnowledgeNode(
+            course_id=published.id, title="待审单元", order_index=1,
+            review_status=ReviewStatus.DRAFT.value,
+        )
+        node_own_draft = KnowledgeNode(
+            course_id=own_draft.id, title="草稿课程单元", order_index=0,
+            review_status=ReviewStatus.APPROVED.value,
+        )
+        node_other_draft = KnowledgeNode(
+            course_id=other_draft.id, title="他人课程单元", order_index=0,
+            review_status=ReviewStatus.APPROVED.value,
+        )
+        db.add_all([node_ok, node_unapproved, node_own_draft, node_other_draft])
+        db.commit()
+
+        db.add_all([
+            AgentMastery(user_id=1, node_id=node_ok.id, level=5, evaluations=4),
+            AgentMastery(user_id=1, node_id=node_own_draft.id, level=1, evaluations=1),
+            # 以下三条都不应计入任何评估口径
+            AgentMastery(user_id=1, node_id=node_unapproved.id, level=1, evaluations=1),
+            AgentMastery(user_id=1, node_id=node_other_draft.id, level=1, evaluations=1),
+            AgentMastery(user_id=1, node_id=999999, level=1, evaluations=1),
+        ])
+        db.commit()
+        published_id, own_draft_id = published.id, own_draft.id
+
+    all_scores = [item["score"] for item in client.get("/learner/mastery", headers=headers).json()]
+    assert all_scores == [100, 50, 50, 50, 50]
+
+    published_scores = [
+        item["score"]
+        for item in client.get(f"/learner/mastery?course_id={published_id}", headers=headers).json()
+    ]
+    assert published_scores == [100, 100, 100, 100, 100]
+
+    draft_scores = [
+        item["score"]
+        for item in client.get(f"/learner/mastery?course_id={own_draft_id}", headers=headers).json()
+    ]
+    assert draft_scores == [100, 0, 0, 0, 0]

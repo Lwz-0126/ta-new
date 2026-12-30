@@ -17,7 +17,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
-from sqlmodel import Session, select
+from sqlmodel import Session, or_, select
 
 from core.database import SessionDep
 from modules.agent import practice
@@ -26,7 +26,7 @@ from modules.agent.schemas import PracticeDiagnosis
 from modules.auth.deps import get_current_user
 from modules.auth.models import User
 from modules.course import service as course_service
-from modules.course.models import KnowledgeNode, ReviewStatus
+from modules.course.models import Course, CourseStatus, KnowledgeNode, ReviewStatus
 
 router = APIRouter(prefix="/learner", tags=["learner"])
 CurrentUser = Annotated[User, Depends(get_current_user)]
@@ -93,6 +93,36 @@ def _flatten_units(nodes: list) -> list[tuple[str, str]]:
 def _mastery_by_node(db: Session, user_id: int) -> dict[int, AgentMastery]:
     rows = db.exec(select(AgentMastery).where(AgentMastery.user_id == user_id)).all()
     return {row.node_id: row for row in rows}
+
+
+def _approved_node_ids(db: Session, user_id: int, course_id: int | None = None) -> set[int]:
+    """当前用户可读课程中已确认节点的 id；全局与单课程评估口径共用这一规则。
+
+    可读课程 = 已发布课程 + 用户自己的草稿；节点只看 APPROVED，避免掌握度统计
+    混入无权访问课程、未审核节点或已删除课程遗留的孤儿记录。
+    """
+    statement = select(Course).where(
+        or_(
+            Course.status == CourseStatus.PUBLISHED.value,
+            Course.owner_id == user_id,
+        )
+    )
+    if course_id is not None:
+        course, _ = course_service.get_readable_course(
+            db, course_id, user_id, include_drafts=True
+        )
+        statement = statement.where(Course.id == course.id)
+    course_ids = [row.id for row in db.exec(statement).all()]
+    if not course_ids:
+        return set()
+    return set(
+        db.exec(
+            select(KnowledgeNode.id).where(
+                KnowledgeNode.course_id.in_(course_ids),
+                KnowledgeNode.review_status == ReviewStatus.APPROVED.value,
+            )
+        ).all()
+    )
 
 
 def _session_activity(db: Session, user_id: int) -> dict[str, datetime]:
@@ -245,26 +275,17 @@ def get_mastery(
 ) -> list[MasteryScore] | None:
     """按掌握等级分布给出能力维度；可按课程过滤，无评估记录时返回 null。
 
-    传 course_id 时只统计该课程已确认节点上的掌握度，避免学第二门课时被第一门课
-    的历史记录拉高分数；不传则保持跨课程全局口径。
+    两种口径共用 `_approved_node_ids`：全局口径统计当前用户可读课程（已发布 +
+    自己草稿）中已确认节点上的掌握度；单课程口径再把范围收窄到该课程。
+    不传 course_id 时不会把所有历史记录一股脑混算，也不会被无权课程的节点污染。
     """
     assert user.id is not None
-    rows = list(_mastery_by_node(db, user.id).values())
-    if course_id is not None:
-        if not course_id.isdigit():
-            raise course_service.CourseNotFound()
-        course, _ = course_service.get_readable_course(
-            db, int(course_id), user.id, include_drafts=True
-        )
-        node_ids = set(
-            db.exec(
-                select(KnowledgeNode.id).where(
-                    KnowledgeNode.course_id == course.id,
-                    KnowledgeNode.review_status == ReviewStatus.APPROVED.value,
-                )
-            ).all()
-        )
-        rows = [row for row in rows if row.node_id in node_ids]
+    if course_id is not None and not course_id.isdigit():
+        raise course_service.CourseNotFound()
+    node_ids = _approved_node_ids(
+        db, user.id, int(course_id) if course_id is not None else None
+    )
+    rows = [row for row in _mastery_by_node(db, user.id).values() if row.node_id in node_ids]
     if not rows:
         return None
     total = len(rows)
